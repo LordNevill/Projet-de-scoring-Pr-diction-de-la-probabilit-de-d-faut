@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./data/**)",
+      "Read(./donnees/**)",
+      "Read(**/*.sas7bdat)",
+      "Read(**/*.xpt)",
+      "Read(**/*.parquet)",
+      "Read(**/*.feather)",
+      "Read(**/*.rds)",
+      "Read(**/*.RData)",
+      "Read(**/*.rda)",
+      "Read(**/*.pkl)",
+      "Read(**/*.pickle)",
+      "Edit(./data/**)",
+      "Edit(./donnees/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "PowerShell|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .claude/hooks/block-data.ps1",
+            "timeout": 15,
+            "statusMessage": "Vérification accès données"
+          }
+        ]
+      }
+    ]
+  }
+}
