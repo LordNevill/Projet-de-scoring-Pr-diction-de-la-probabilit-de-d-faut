@@ -12,6 +12,14 @@
       "Read(**/*.rda)",
       "Read(**/*.pkl)",
       "Read(**/*.pickle)",
+      "Read(**/*.sas7bcat)",
+      "Read(**/*.csv)",
+      "Read(**/*.xlsx)",
+      "Read(**/*.xls)",
+      "Read(**/*.dta)",
+      "Read(**/*.sav)",
+      "Read(**/*.ipynb)",
+      "Edit(**/*.ipynb)",
       "Edit(./data/**)",
       "Edit(./donnees/**)"
     ]
