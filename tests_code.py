@@ -11,6 +11,7 @@ Ne pas afficher de lignes individuelles (pas de head(), sample(), etc.).
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, spearmanr
+import statsmodels.api as sm
 from sklearn.cluster import KMeans
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
@@ -116,7 +117,7 @@ df_seg["CA_manquant"] = df_seg["MNT_HA102"].isna().astype(int)
 df_seg["a_epargne_salariale"] = (df_seg["TOTAL_EPS_PRO_IND_0208"].fillna(0) > 0).astype(int)
 
 # --- Âge / maturité (en années pour la lisibilité) ------------------------------
-df_seg["age_PM_ans"] = df_seg["AGE_PM_EN_MOIS"] / 12
+# AGE_PM_EN_MOIS n'est renseignée pour aucune PM : seule l'âge de l'entrepreneur (PP) est exploitable
 df_seg["age_PP_ans"] = df_seg["AGE_PP_EN_MOIS"] / 12
 df_seg["anciennete_ans"] = df_seg["ANCIENNETE_modif"] / 12
 
@@ -168,7 +169,7 @@ print(
 )
 
 VAR_NUM = ["MNT_HA102", "CRTOC_IND_0010", "CRTOC_AG_MVTAFF_IND_0010", "engagement",
-           "age_PM_ans", "age_PP_ans", "anciennete_ans", "CRTAD_IND_0042",
+           "age_PP_ans", "anciennete_ans", "CRTAD_IND_0042",
            "nb_produits_distincts", "nb_AC_distincts", "nb_tiers", "part_immo_engagement"]
 print("\nStatistiques des variables quantitatives :")
 print(
@@ -283,7 +284,7 @@ def en_classes(serie, q=5):
 
 
 VAR_QUANTI = ["nb_tiers", "MNT_HA102", "CRTOC_IND_0010", "CRTOC_AG_MVTAFF_IND_0010",
-              "engagement", "TOTAL_EPS_PRO_IND_0208", "age_PM_ans", "age_PP_ans",
+              "engagement", "TOTAL_EPS_PRO_IND_0208", "age_PP_ans",
               "anciennete_ans", "CRTAD_IND_0042", "nb_produits_distincts",
               "nb_AC_distincts", "nb_credit_MLT__interfimo",
               "nb_credit_immo__hypotheque", "engagement_immo", "part_immo_engagement"]
@@ -340,7 +341,7 @@ def gini_test(labels):
 
 
 # --- 4.1 Matrice pour le clustering --------------------------------------------
-VAR_CLUST_NUM = ["nb_tiers", "CRTOC_AG_MVTAFF_IND_0010", "engagement", "age_PM_ans",
+VAR_CLUST_NUM = ["nb_tiers", "CRTOC_AG_MVTAFF_IND_0010", "engagement",
                  "age_PP_ans", "anciennete_ans", "CRTAD_IND_0042",
                  "nb_produits_distincts", "nb_AC_distincts", "part_immo_engagement"]
 VAR_MONTANTS = ["CRTOC_AG_MVTAFF_IND_0010", "engagement", "CRTAD_IND_0042"]  # passées en log
@@ -421,9 +422,10 @@ def iv_segments(labels):
 # Choix de k : l'inertie (chercher un coude) et surtout le Gini test, puisque le
 # but est de séparer des niveaux de risque. La silhouette, qui exigerait un
 # échantillon, n'est pas calculée.
-resultats_km, labels_km_par_k = [], {}
+resultats_km, labels_km_par_k, km_par_k = [], {}, {}
 for k in NB_SEGMENTS:
     km = KMeans(n_clusters=k, n_init=10, random_state=SEED).fit(Z)
+    km_par_k[k] = km
     labels_km_par_k[k] = km.labels_
     resultats_km.append({"methode": "K-means", "nb_segments": k,
                          "inertie": round(km.inertia_, 0),
@@ -522,3 +524,160 @@ for k, arbre in arbres_par_k.items():
     fig.tight_layout()
     fig.savefig(DOSSIER_FIGURES / f"arbre_{k}_segments.png", dpi=200, bbox_inches="tight")
     plt.show()
+
+# --- 4.6 Caractéristiques des clusters du k-means -------------------------------------
+# Pour chaque k : quelles variables construisent la partition, ce qui distingue
+# chaque cluster, son risque, et son lien avec les segments de l'arbre.
+VAR_CARAC_CAT = ["type_PM_PP", "cj_niv1", "naf_section"]
+SEUIL_Z = 0.5  # écart au centre de la population (en écarts-types) jugé marquant
+
+
+def eta2(x, labels):
+    """Part de la variance de x expliquée par les clusters (rapport de corrélation η²)."""
+    d = pd.DataFrame({"x": np.asarray(x, dtype=float), "g": np.asarray(labels)})
+    moy = d["x"].mean()
+    sct = ((d["x"] - moy) ** 2).sum()
+    g = d.groupby("g")["x"].agg(["size", "mean"])
+    return (g["size"] * (g["mean"] - moy) ** 2).sum() / sct if sct > 0 else np.nan
+
+
+def v_cramer(x, labels):
+    tab = pd.crosstab(np.asarray(x), np.asarray(labels))
+    if min(tab.shape) < 2:
+        return np.nan
+    chi2 = chi2_contingency(tab)[0]
+    return np.sqrt(chi2 / (tab.values.sum() * (min(tab.shape) - 1)))
+
+
+def caracteriser_clusters(k):
+    km, labels = km_par_k[k], labels_km_par_k[k]
+    print("\n" + "-" * 79 + f"\nK-means à {k} clusters — caractérisation\n" + "-" * 79)
+
+    # 1. Variables qui construisent la partition
+    #    Quantitatives et indicatrices : η² sur les valeurs vues par le k-means
+    #    (log, écrêtage, imputation). Qualitatives : V de Cramer.
+    importance = [{"variable": c, "mesure": "eta2", "valeur": eta2(X_clust[c], labels)}
+                  for c in X_clust.columns if not c.startswith(tuple(v + "_" for v in VAR_CLUST_CAT))]
+    importance += [{"variable": c, "mesure": "V_Cramer",
+                    "valeur": v_cramer(regrouper_rares(base[c]), labels)} for c in VAR_CARAC_CAT]
+    print("\nVariables qui séparent le plus les clusters :")
+    print(pd.DataFrame(importance).sort_values("valeur", ascending=False)
+          .round(4).to_string(index=False))
+
+    # 2. Centres des clusters en écarts-types (0 = moyenne de la population)
+    centres = pd.DataFrame(km.cluster_centers_, columns=X_clust.columns).T
+    marquants = centres[(centres.abs() >= SEUIL_Z).any(axis=1)]
+    print(f"\nCentres des clusters (écarts-types), variables avec |écart| >= {SEUIL_Z} :")
+    print(marquants.round(2).to_string())
+
+    # 3. Profil en unités d'origine
+    d = base.assign(cluster=labels)
+    print("\nMédianes des variables quantitatives (unités d'origine) :")
+    print(d.groupby("cluster")[VAR_CLUST_NUM].median().round(2).T.to_string())
+    print("\nPart des indicateurs à 1 (%) :")
+    bin_ = d[VAR_CLUST_BIN].apply(pd.to_numeric, errors="coerce").astype(float)
+    print((bin_.groupby(d["cluster"]).mean() * 100).round(1).T.to_string())
+
+    for col in VAR_CARAC_CAT:
+        x = regrouper_rares(base[col])
+        part = pd.crosstab(x, labels, normalize="columns") * 100
+        lift = part.div(x.value_counts(normalize=True) * 100, axis=0)  # > 1 : surreprésentée
+        print(f"\n{col} — répartition dans chaque cluster (%) et surreprésentation (lift) :")
+        print(pd.concat({"part_%": part.round(1), "lift": lift.round(2)}, axis=1).to_string())
+
+    # 4. Risque : stabilité, puis risque à information disponible égale
+    print("\nTaux de défaut par cluster, apprentissage / test :")
+    print(stabilite_segments(labels).to_string())
+    print("\nTaux de défaut (%) par cluster et selon la détention d'un crédit :")
+    piv = pd.pivot_table(d, values=CIBLE, index="cluster", columns="has_engagement",
+                         aggfunc=["size", "mean"])
+    piv.loc[:, "mean"] = piv.loc[:, "mean"].values * 100
+    print(piv.rename(columns={"size": "effectif", "mean": "taux_def_%"}).round(2).to_string())
+
+    # 5. Lien avec la segmentation par arbre retenue
+    print(f"\nCroisement clusters x segments de l'arbre ({NB_FEUILLES} segments), % en ligne :")
+    print((pd.crosstab(labels, feuilles_par_k[NB_FEUILLES], rownames=["cluster"],
+                       colnames=["arbre"], normalize="index") * 100).round(1).to_string())
+
+
+for k in NB_SEGMENTS:
+    caracteriser_clusters(k)
+
+
+# =============================================================================
+# Étape 5 — Régressions logistiques par segment contre modèle initial
+# =============================================================================
+# On estime la même régression logistique sur toute la base (modèle initial),
+# puis sur chaque segment. Si les coefficients et le Gini changent peu, un
+# modèle unique suffit.
+
+VAR_MODELE = [
+    "engagement", "CRTOC_AG_MVTAFF_IND_0010", "ENCOURS_PAR", "solde_DAV_moyen",
+    "CRTAD_AG_NBJDE_BA", "CRTOC_IND_0301", "RATIO3_PRO", "MVTAFF_STABILITE_2T_vs_12M",
+    "nb_produits_distincts", "ANCIENNETE_modif", "NBJ_ARR_SS_max_Mm1_Mm3",
+]
+VAR_LOG = ["engagement", "CRTOC_AG_MVTAFF_IND_0010", "ENCOURS_PAR"]  # montants très asymétriques
+
+# Préparation : log des montants, écrêtage 1-99 %, médiane pour les manquants,
+# standardisation (coefficients comparables entre variables et entre modèles)
+X_mod = df.loc[base.index, VAR_MODELE].apply(pd.to_numeric, errors="coerce")
+X_mod = X_mod.replace([np.inf, -np.inf], np.nan)
+X_mod[VAR_LOG] = np.log1p(X_mod[VAR_LOG].clip(lower=0))
+X_mod = X_mod.clip(X_mod.quantile(0.01), X_mod.quantile(0.99), axis=1)
+X_mod = X_mod.fillna(X_mod.median())
+X_mod = (X_mod - X_mod.mean()) / X_mod.std()
+
+# Segments à tester (issus de l'arbre et du k-means)
+credit = pd.to_numeric(base["has_engagement"], errors="coerce").fillna(0) == 1
+soc_civile = (base["cj_niv1"] == "6").fillna(False)
+segments = np.where(~credit, "Sans crédit",
+                    np.where(soc_civile, "Soc. civiles emprunteuses", "Autres emprunteurs"))
+
+X_app, X_test = X_mod.iloc[i_app], X_mod.iloc[i_test]
+y_app, y_test = y.iloc[i_app], y.iloc[i_test]
+seg_app, seg_test = segments[i_app], segments[i_test]
+
+
+def logit(X, y_):
+    """Régression logistique ; les variables constantes dans l'échantillon sont retirées."""
+    X = X.loc[:, X.std() > 0]
+    return sm.Logit(y_, sm.add_constant(X, has_constant="add")).fit(disp=0)
+
+
+def predire(modele, X):
+    return modele.predict(sm.add_constant(X[modele.params.index.drop("const")], has_constant="add"))
+
+
+def gini(y_vrai, score):
+    return round(2 * roc_auc_score(y_vrai, score) - 1, 3)
+
+
+def coef_etoiles(res):
+    """Coefficient arrondi suivi de * (p<0,05), ** (p<0,01) ou *** (p<0,001)."""
+    etoiles = pd.cut(res.pvalues, [0, 0.001, 0.01, 0.05, 1], labels=["***", "**", "*", ""],
+                     include_lowest=True)
+    return res.params.round(3).astype(str) + etoiles.astype(str)
+
+
+print("\n" + "=" * 79 + "\nÉTAPE 5 — Logistiques par segment\n" + "=" * 79)
+
+modele_initial = logit(X_app, y_app)
+coefs = {"Initial": coef_etoiles(modele_initial)}
+performances = []
+
+for seg in np.unique(segments):
+    a, t = seg_app == seg, seg_test == seg
+    modele_seg = logit(X_app[a], y_app[a])
+    coefs[seg] = coef_etoiles(modele_seg)
+    performances.append({
+        "segment": seg,
+        "defauts_app": int(y_app[a].sum()),
+        "gini_test_modele_initial": gini(y_test[t], predire(modele_initial, X_test[t])),
+        "gini_test_modele_segment": gini(y_test[t], predire(modele_seg, X_test[t])),
+    })
+
+print("\nCoefficients (variables standardisées ; vide = variable constante dans le segment) :")
+print(pd.DataFrame(coefs).fillna("").to_string())
+
+print("\nGini sur le test, dans chaque segment :")
+print(pd.DataFrame(performances).to_string(index=False))
