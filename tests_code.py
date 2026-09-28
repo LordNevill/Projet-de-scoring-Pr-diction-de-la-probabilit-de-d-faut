@@ -681,3 +681,127 @@ print(pd.DataFrame(coefs).fillna("").to_string())
 
 print("\nGini sur le test, dans chaque segment :")
 print(pd.DataFrame(performances).to_string(index=False))
+
+
+# =============================================================================
+# Étape 6 — Faut-il ajouter la distinction PP / PM à la segmentation ?
+# =============================================================================
+# Même méthode qu'à l'étape 5 (mêmes variables, même modèle initial), appliquée à :
+#   - PP / PM seuls ;
+#   - la segmentation de l'étape 5 (référence) ;
+#   - cette segmentation, avec les autres emprunteurs coupés en EI et PM.
+# La ligne « Ensemble » donne le Gini sur tout le test en combinant les modèles
+# par segment : c'est elle qui dit si PP/PM apporte un gain en plus de l'étape 5.
+
+pp = (base["type_PM_PP"] == "PP").fillna(False).to_numpy(dtype=bool)
+SCHEMAS_PP_PM = {
+    "PP / PM": np.where(pp, "PP", "PM"),
+    "Segmentation de l'étape 5 (référence)": segments,
+    "Étape 5 + PP/PM chez les autres emprunteurs": np.where(
+        segments == "Autres emprunteurs", np.where(pp, "EI emprunteurs", "PM emprunteuses"), segments),
+}
+p_initial = np.asarray(predire(modele_initial, X_test))
+
+
+def comparer(segments, titre):
+    """Une logistique par segment, comparée au modèle initial (coefficients et Gini test)."""
+    seg_app, seg_test = segments[i_app], segments[i_test]
+    coefs = {"Initial": coef_etoiles(modele_initial)}
+    performances = []
+    p_segments = np.zeros(len(i_test))  # prédictions des modèles par segment, sur tout le test
+
+    for seg in np.unique(segments):
+        a, t = seg_app == seg, seg_test == seg
+        modele_seg = logit(X_app[a], y_app[a])
+        coefs[seg] = coef_etoiles(modele_seg)
+        p_segments[t] = predire(modele_seg, X_test[t])
+        performances.append({
+            "segment": seg,
+            "part_%": round(a.mean() * 100, 1),
+            "defauts_app": int(y_app[a].sum()),
+            "taux_def_%": round(y_app[a].mean() * 100, 2),
+            "gini_test_modele_initial": gini(y_test[t], p_initial[t]),
+            "gini_test_modele_segment": gini(y_test[t], p_segments[t]),
+        })
+    performances.append({
+        "segment": "Ensemble", "part_%": 100.0, "defauts_app": int(y_app.sum()),
+        "taux_def_%": round(y_app.mean() * 100, 2),
+        "gini_test_modele_initial": gini(y_test, p_initial),
+        "gini_test_modele_segment": gini(y_test, p_segments),
+    })
+
+    print("\n" + "-" * 79 + f"\n{titre}\n" + "-" * 79)
+    print("\nCoefficients (variables standardisées ; vide = variable constante dans le segment) :")
+    print(pd.DataFrame(coefs).fillna("").to_string())
+    print("\nGini sur le test, dans chaque segment et sur l'ensemble :")
+    print(pd.DataFrame(performances).to_string(index=False))
+
+
+print("\n" + "=" * 79 + "\nÉTAPE 6 — Test de la distinction PP / PM\n" + "=" * 79)
+for titre, schema in SCHEMAS_PP_PM.items():
+    comparer(schema, titre)
+
+
+# =============================================================================
+# Étape 7 — Implémentation de la segmentation retenue
+# =============================================================================
+# Règles, dans l'ordre :
+#   1. plus de 90 jours d'arriérés à date -> hors périmètre (déjà en défaut) ;
+#   2. pas de crédit (has_engagement = 0)  -> « Sans crédit » ;
+#   3. société civile (catégorie juridique INSEE commençant par 6) -> « Sociétés civiles emprunteuses » ;
+#   4. sinon                                -> « Autres emprunteurs ».
+# La fonction ne lit que des variables brutes : elle s'applique telle quelle à
+# une nouvelle table (autre période, nouveaux clients).
+
+HORS_PERIMETRE = "Hors périmètre (défaut à date)"
+
+
+def affecter_segment(data):
+    arrieres = pd.to_numeric(data["NBJ_ARR_SS"], errors="coerce").fillna(0) > 90
+    credit = pd.to_numeric(data["has_engagement"], errors="coerce").fillna(0) == 1
+    soc_civile = nettoyer_code(data["CODETAJUR"]).str[:1].eq("6").fillna(False)
+    segment = np.select(
+        [arrieres, ~credit, soc_civile],
+        [HORS_PERIMETRE, "Sans crédit", "Sociétés civiles emprunteuses"],
+        default="Autres emprunteurs",
+    )
+    return pd.Series(segment, index=data.index, name="segment")
+
+
+df["segment"] = affecter_segment(df)
+print("\n" + "=" * 79 + "\nÉTAPE 7 — Segmentation retenue\n" + "=" * 79)
+
+# 1. Taille et risque des segments
+print("\nEffectifs et taux de défaut par segment :")
+print(taux_defaut(df, "segment").to_string())
+
+# 2. Contrôle : mêmes segments que ceux testés à l'étape 5 (même libellé des SC)
+controle = df.loc[base.index, "segment"].replace(
+    {"Sociétés civiles emprunteuses": "Soc. civiles emprunteuses"})
+print("\nConcordance avec les segments de l'étape 5 (%) :",
+      round((controle.to_numpy() == segments).mean() * 100, 2))
+
+# 3. Stabilité dans le temps : part et taux de défaut de chaque segment par mois
+perimetre = df[df["segment"] != HORS_PERIMETRE]
+print("\nPart de chaque segment par mois d'observation (%) :")
+print((pd.crosstab(perimetre["datdelhis"], perimetre["segment"], normalize="index") * 100)
+      .round(1).to_string())
+print("\nTaux de défaut de chaque segment par mois d'observation (%) :")
+print((perimetre.pivot_table(values=CIBLE, index="datdelhis", columns="segment", aggfunc="mean") * 100)
+      .round(2).to_string())
+
+# 4. Migrations : segment d'un gdt à son observation suivante
+suivi = df[["gdt", "datdelhis", "segment"]].sort_values(["gdt", "datdelhis"])
+suivi["segment_suivant"] = suivi.groupby("gdt")["segment"].shift(-1)
+suivi = suivi.dropna(subset=["segment_suivant"])
+print("\nMigrations entre segments d'une observation à la suivante (% en ligne) :")
+print((pd.crosstab(suivi["segment"], suivi["segment_suivant"], normalize="index") * 100)
+      .round(2).to_string())
+print("Part des observations qui changent de segment (%) :",
+      round((suivi["segment"] != suivi["segment_suivant"]).mean() * 100, 2))
+
+# 5. Une table par segment, pour la modélisation
+bases_segments = {seg: df[df["segment"] == seg] for seg in df["segment"].unique()
+                  if seg != HORS_PERIMETRE}
+for seg, table in bases_segments.items():
+    print(f"{seg} : {table.shape[0]} observations, {int(table[CIBLE].sum())} défauts")
