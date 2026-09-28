@@ -8,7 +8,16 @@ statistiques, métriques). Chaque nouvelle étape est ajoutée à la suite.
 Ne pas afficher de lignes individuelles (pas de head(), sample(), etc.).
 """
 
+import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency, spearmanr
+from sklearn.cluster import KMeans
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
+import matplotlib.pyplot as plt
+from pathlib import Path
 
 # Chemin vers la table SAS (à adapter ; reste hors de portée de Claude)
 CHEMIN_TABLE = "data/NOM_DE_LA_TABLE.sas7bdat"
@@ -28,3 +37,488 @@ print(df.dtypes.to_string())
 print("\nNombre de lignes entièrement dupliquées :", df.duplicated().sum())
 print("\nTaux de valeurs manquantes par variable (%) :")
 print((df.isna().mean() * 100).round(2).sort_values(ascending=False).to_string())
+
+
+# =============================================================================
+# Étape 2 — Table de segmentation
+# =============================================================================
+# df_seg regroupe les seules variables utiles pour définir des segments, par axe
+# de la littérature PME. Les variables de comportement (soldes, jours débiteurs,
+# flux…) servent au modèle, pas à la définition des segments.
+# Aucun segment n'est encore construit ici.
+
+CIBLE = "ddefaut_ndb"  # défaut dans les 12 mois suivant datdelhis
+CLES = ["gdt", "datdelhis"]
+
+VARIABLES_SEGMENTATION = {
+    # Type de client / forme juridique
+    # (code_marche_v2 écartée : une seule modalité, « pro »)
+    "type_client": ["type_PM_PP", "CODETAJUR", "CODACVPRO_modif", "nb_tiers"],
+    # Secteur d'activité
+    "secteur": ["CODNAF2"],
+    # Taille : CA déclaré, mouvement d'affaires (mensuel et moyen 12 mois),
+    # exposition de la banque, épargne salariale (indice de présence de salariés)
+    "taille": ["MNT_HA102", "CRTOC_IND_0010", "CRTOC_AG_MVTAFF_IND_0010",
+               "engagement", "TOTAL_EPS_PRO_IND_0208"],
+    # Âge / maturité
+    "age": ["AGE_PM_EN_MOIS", "AGE_PP_EN_MOIS", "ANCIENNETE_modif"],
+    # Information disponible / représentativité du compte
+    "information": ["has_engagement", "CRTOC_TOK_0010", "CRTAD_IND_0042",
+                   "nb_produits_distincts", "nb_AC_distincts"],
+    # Indices de nature de l'activité (profession libérale, patrimonial / SCI)
+    "nature_activite": ["nb_credit_MLT__interfimo", "nb_credit_immo__hypotheque",
+                        "engagement_immo"],
+    # Historique de défaut et situation à date
+    "historique": ["Dfo_max_Mm1_Mm3", "Dfo_max_Mm4_Mm6", "Dfo_max_Mm7_Mm9",
+                   "Dfo_max_Mm10_Mm12", "NBJ_ARR_SS"],
+}
+colonnes = CLES + [CIBLE] + [v for liste in VARIABLES_SEGMENTATION.values() for v in liste]
+
+manquantes = [c for c in colonnes if c not in df.columns]
+assert not manquantes, f"Variables absentes de la table : {manquantes}"
+
+df_seg = df[colonnes].copy()
+
+
+def nettoyer_code(serie):
+    """Code en texte, sans espaces ni « .0 » hérité d'un stockage numérique."""
+    return serie.astype("string").str.strip().str.replace(r"\.0$", "", regex=True)
+
+
+# --- Type de client / forme juridique ------------------------------------------
+df_seg["type_PM_PP"] = nettoyer_code(df_seg["type_PM_PP"])
+df_seg["CODACVPRO_modif"] = nettoyer_code(df_seg["CODACVPRO_modif"])  # nomenclature, pas un nombre
+
+# Catégorie juridique INSEE (niveau III, 4 chiffres) : niveaux I et II
+df_seg["CODETAJUR"] = nettoyer_code(df_seg["CODETAJUR"])
+df_seg["cj_niv1"] = df_seg["CODETAJUR"].str[:1]
+df_seg["cj_niv2"] = df_seg["CODETAJUR"].str[:2]
+
+# --- Secteur -------------------------------------------------------------------
+# Code NAF rév. 2 sans point (ex. « 69.20Z » -> « 6920Z »), division et section
+df_seg["CODNAF2"] = nettoyer_code(df_seg["CODNAF2"]).str.upper().str.replace(".", "", regex=False)
+df_seg["naf_division"] = df_seg["CODNAF2"].str[:2]
+
+SECTIONS_NAF = [  # (section, première division, dernière division)
+    ("A", 1, 3), ("B", 5, 9), ("C", 10, 33), ("D", 35, 35), ("E", 36, 39),
+    ("F", 41, 43), ("G", 45, 47), ("H", 49, 53), ("I", 55, 56), ("J", 58, 63),
+    ("K", 64, 66), ("L", 68, 68), ("M", 69, 75), ("N", 77, 82), ("O", 84, 84),
+    ("P", 85, 85), ("Q", 86, 88), ("R", 90, 93), ("S", 94, 96), ("T", 97, 98),
+    ("U", 99, 99),
+]
+division_num = pd.to_numeric(df_seg["naf_division"], errors="coerce")
+df_seg["naf_section"] = pd.Series(pd.NA, index=df_seg.index, dtype="string")
+for section, debut, fin in SECTIONS_NAF:
+    df_seg.loc[division_num.between(debut, fin), "naf_section"] = section
+
+# --- Taille --------------------------------------------------------------------
+df_seg["CA_manquant"] = df_seg["MNT_HA102"].isna().astype(int)
+df_seg["a_epargne_salariale"] = (df_seg["TOTAL_EPS_PRO_IND_0208"].fillna(0) > 0).astype(int)
+
+# --- Âge / maturité (en années pour la lisibilité) ------------------------------
+df_seg["age_PM_ans"] = df_seg["AGE_PM_EN_MOIS"] / 12
+df_seg["age_PP_ans"] = df_seg["AGE_PP_EN_MOIS"] / 12
+df_seg["anciennete_ans"] = df_seg["ANCIENNETE_modif"] / 12
+
+# --- Information disponible ------------------------------------------------------
+df_seg["has_engagement"] = pd.to_numeric(df_seg["has_engagement"], errors="coerce")
+df_seg["flux_pro"] = (
+    nettoyer_code(df_seg["CRTOC_TOK_0010"]).str.upper().map({"O": 1, "N": 0}).astype("Int64")
+)
+
+# --- Nature de l'activité ----------------------------------------------------------
+df_seg["a_interfimo"] = (df_seg["nb_credit_MLT__interfimo"].fillna(0) > 0).astype(int)
+df_seg["a_immo_hypotheque"] = (df_seg["nb_credit_immo__hypotheque"].fillna(0) > 0).astype(int)
+df_seg["part_immo_engagement"] = (
+    df_seg["engagement_immo"] / df_seg["engagement"].where(df_seg["engagement"] > 0)
+)
+
+# --- Historique de défaut ----------------------------------------------------------
+# Codage des Dfo_max_* non documenté (0/1 ou gravité) : on retient « > 0 »
+dfo_12m = ["Dfo_max_Mm1_Mm3", "Dfo_max_Mm4_Mm6", "Dfo_max_Mm7_Mm9", "Dfo_max_Mm10_Mm12"]
+df_seg["defaut_12m_passes"] = (df_seg[dfo_12m].fillna(0) > 0).any(axis=1).astype(int)
+# Défaut réglementaire : plus de 90 jours d'arriérés significatifs (art. 178 CRR)
+df_seg["arriere_90j_a_date"] = (df_seg["NBJ_ARR_SS"].fillna(0) > 90).astype(int)
+
+
+# --- Contrôles (sorties agrégées uniquement) -----------------------------------
+def taux_defaut(data, col, cible=CIBLE):
+    """Effectif, part et taux de défaut par modalité."""
+    t = data.groupby(col, dropna=False, observed=True)[cible].agg(["size", "sum", "mean"])
+    t.columns = ["effectif", "nb_defauts", "taux_defaut_%"]
+    t["part_%"] = (t["effectif"] / len(data) * 100).round(2)
+    t["taux_defaut_%"] = (t["taux_defaut_%"] * 100).round(2)
+    return t.sort_values("effectif", ascending=False)
+
+
+print("\nDimensions de df_seg :", df_seg.shape)
+print("Nombre de gdt distincts :", df_seg["gdt"].nunique())
+print("Nombre de mois d'observation :", df_seg["datdelhis"].nunique(),
+      f"({df_seg['datdelhis'].min():.0f} à {df_seg['datdelhis'].max():.0f})")
+print("Doublons sur (gdt, datdelhis) :", df_seg.duplicated(CLES).sum())
+print("Taux de défaut global (%) :", round(df_seg[CIBLE].mean() * 100, 2))
+
+print("\nTypes, valeurs manquantes (%) et nombre de modalités :")
+print(
+    pd.DataFrame({
+        "type": df_seg.dtypes.astype(str),
+        "manquants_%": (df_seg.isna().mean() * 100).round(2),
+        "nb_modalites": df_seg.nunique(dropna=True),
+    }).drop(index=CLES).to_string()
+)
+
+VAR_NUM = ["MNT_HA102", "CRTOC_IND_0010", "CRTOC_AG_MVTAFF_IND_0010", "engagement",
+           "age_PM_ans", "age_PP_ans", "anciennete_ans", "CRTAD_IND_0042",
+           "nb_produits_distincts", "nb_AC_distincts", "nb_tiers", "part_immo_engagement"]
+print("\nStatistiques des variables quantitatives :")
+print(
+    df_seg[VAR_NUM]
+    .describe(percentiles=[0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99])
+    .T.round(2)
+    .to_string()
+)
+
+print("\nCatégories juridiques les plus fréquentes (CODETAJUR, 20 premières) :")
+print(taux_defaut(df_seg, "CODETAJUR").head(20).to_string())
+
+print("\nCohérence type_PM_PP x niveau I de la catégorie juridique (effectifs) :")
+print(pd.crosstab(df_seg["type_PM_PP"], df_seg["cj_niv1"], dropna=False).to_string())
+
+
+# =============================================================================
+# Étape 3 — Taux de défaut à 12 mois selon les variables de segmentation
+# =============================================================================
+# Attention : la table est un panel (un gdt observé plusieurs mois). Les
+# observations ne sont pas indépendantes, donc les p-valeurs sont trop
+# optimistes. On juge surtout sur les écarts de taux, le V de Cramer, l'IV et
+# le Gini.
+
+
+def regrouper_rares(serie, top=None):
+    """Texte, « Manquant » pour les vides ; hors des `top` modalités -> « Autres »."""
+    serie = serie.astype("string").fillna("Manquant")
+    if top is not None:
+        garder = serie.value_counts().index[:top]
+        serie = serie.where(serie.isin(garder), "Autres")
+    return serie
+
+
+def analyse_quali(data, col, top=None, cible=CIBLE):
+    """Taux de défaut et WoE par modalité ; khi-deux, V de Cramer et IV."""
+    x = regrouper_rares(data[col], top)
+    tab = pd.crosstab(x, data[cible].astype(int)).reindex(columns=[0, 1], fill_value=0)
+    n = tab.values.sum()
+    if len(tab) > 1:
+        chi2, p, _, _ = chi2_contingency(tab)
+        v = np.sqrt(chi2 / n)  # tableau à 2 colonnes : min(dimensions) - 1 = 1
+    else:
+        p, v = np.nan, np.nan
+    # WoE = ln(% non-défauts / % défauts), avec lissage de 0,5 pour les cases vides
+    pct_bons = (tab[0] + 0.5) / (tab[0].sum() + 0.5 * len(tab))
+    pct_mauvais = (tab[1] + 0.5) / (tab[1].sum() + 0.5 * len(tab))
+    woe = np.log(pct_bons / pct_mauvais)
+    iv = ((pct_bons - pct_mauvais) * woe).sum()
+    detail = pd.DataFrame({
+        "effectif": tab.sum(axis=1),
+        "part_%": (tab.sum(axis=1) / n * 100).round(2),
+        "nb_defauts": tab[1],
+        "taux_defaut_%": (tab[1] / tab.sum(axis=1) * 100).round(2),
+        "WoE": woe.round(3),
+    }).sort_values("taux_defaut_%", ascending=False)
+    resume = {"variable": col, "nb_modalites": len(tab), "p_khi2": p,
+              "V_Cramer": round(v, 4), "IV": round(iv, 4)}
+    return detail, resume
+
+
+# Variable -> nombre de modalités gardées (None = toutes)
+VAR_QUALI = {
+    "type_PM_PP": None, "cj_niv1": None, "cj_niv2": 15, "CODETAJUR": 15,
+    "naf_section": None, "naf_division": 20, "CODACVPRO_modif": 15,
+    "has_engagement": None, "flux_pro": None, "CA_manquant": None,
+    "a_epargne_salariale": None, "a_interfimo": None, "a_immo_hypotheque": None,
+    "defaut_12m_passes": None, "arriere_90j_a_date": None,
+}
+
+print("\n" + "=" * 79 + "\nÉTAPE 3.1 — Variables qualitatives\n" + "=" * 79)
+resumes_quali = []
+for col, top in VAR_QUALI.items():
+    detail, resume = analyse_quali(df_seg, col, top)
+    resumes_quali.append(resume)
+    print(f"\n{col} :")
+    print(detail.to_string())
+
+print("\nSynthèse des variables qualitatives (triée par IV) :")
+print(pd.DataFrame(resumes_quali).sort_values("IV", ascending=False).to_string(index=False))
+
+
+def analyse_quanti(data, col, cible=CIBLE):
+    """Corrélations avec la cible, Gini univarié et effet des valeurs manquantes."""
+    s = pd.to_numeric(data[col], errors="coerce").astype(float)
+    y = data[cible].astype(int)
+    m = s.notna()
+    res = {
+        "variable": col,
+        "manquants_%": round((~m).mean() * 100, 2),
+        "taux_def_si_manquant_%": round(y[~m].mean() * 100, 2) if (~m).any() else np.nan,
+        "taux_def_si_renseigne_%": round(y[m].mean() * 100, 2) if m.any() else np.nan,
+    }
+    if m.sum() > 1 and s[m].nunique() > 1 and y[m].nunique() == 2:
+        auc = roc_auc_score(y[m], s[m])
+        res.update({
+            "corr_pearson": round(np.corrcoef(s[m], y[m])[0, 1], 4),  # point-bisériale
+            "corr_spearman": round(spearmanr(s[m], y[m]).correlation, 4),
+            "gini_univarie": round(abs(2 * auc - 1), 4),
+            "sens": "+" if auc > 0.5 else "-",  # + : plus la valeur est haute, plus le risque est élevé
+        })
+    return res
+
+
+def en_classes(serie, q=5):
+    """Découpage en quantiles, avec une classe dédiée aux valeurs manquantes."""
+    serie = pd.to_numeric(serie, errors="coerce").astype(float)
+    classes = pd.qcut(serie, q=q, duplicates="drop")
+    ordre = [str(c) for c in classes.cat.categories] + ["Manquant"]  # garde l'ordre des classes
+    libelles = classes.astype(str).where(serie.notna(), "Manquant")
+    return pd.Series(pd.Categorical(libelles, categories=ordre, ordered=True), index=serie.index)
+
+
+VAR_QUANTI = ["nb_tiers", "MNT_HA102", "CRTOC_IND_0010", "CRTOC_AG_MVTAFF_IND_0010",
+              "engagement", "TOTAL_EPS_PRO_IND_0208", "age_PM_ans", "age_PP_ans",
+              "anciennete_ans", "CRTAD_IND_0042", "nb_produits_distincts",
+              "nb_AC_distincts", "nb_credit_MLT__interfimo",
+              "nb_credit_immo__hypotheque", "engagement_immo", "part_immo_engagement"]
+
+print("\n" + "=" * 79 + "\nÉTAPE 3.2 — Variables quantitatives\n" + "=" * 79)
+print("\nCorrélations avec la cible et Gini univarié (trié par Gini) :")
+print(
+    pd.DataFrame([analyse_quanti(df_seg, c) for c in VAR_QUANTI])
+    .sort_values("gini_univarie", ascending=False)
+    .to_string(index=False)
+)
+
+for col in VAR_QUANTI:
+    print(f"\nTaux de défaut par quintile de {col} :")
+    print(taux_defaut(df_seg.assign(classe=en_classes(df_seg[col])), "classe")
+          .sort_index().to_string())
+
+print("\nCorrélations de Spearman entre variables quantitatives (repérage des redondances) :")
+print(df_seg[VAR_QUANTI].astype(float).corr(method="spearman").round(2).to_string())
+
+
+# =============================================================================
+# Étape 4 — Recherche de 2 à 4 segments : k-means et arbre
+# =============================================================================
+# Le k-means regroupe des clients qui se ressemblent sans regarder la cible ;
+# l'arbre cherche directement les coupures qui séparent le mieux les taux de
+# défaut. Les deux sont estimés sur toute la base (pas d'échantillonnage).
+# Les segments sont comparés par leur Gini sur un échantillon test
+# (découpage par gdt, pour qu'un même groupe ne soit pas des deux côtés).
+# La CAH est écartée : elle ne peut tourner que sur un petit échantillon.
+
+EXCLURE_ARRIERES_90J = True  # hors périmètre : déjà en défaut à date
+NB_SEGMENTS = [2, 3, 4]
+K_KMEANS_RETENU = None       # None = k du meilleur Gini test
+NB_FEUILLES_RETENU = None    # None = nombre de feuilles du meilleur Gini test
+PART_MIN_FEUILLE = 0.05      # chaque feuille contient au moins 5 % de l'apprentissage
+SEED = 42
+
+base = df_seg[df_seg["arriere_90j_a_date"] == 0] if EXCLURE_ARRIERES_90J else df_seg
+y = base[CIBLE].astype(int)
+print("\n" + "=" * 79 + "\nÉTAPE 4 — Recherche de segments\n" + "=" * 79)
+print("Observations retenues :", len(base), f"(taux de défaut {y.mean() * 100:.2f} %)")
+
+gss = GroupShuffleSplit(n_splits=1, test_size=0.3, random_state=SEED)
+i_app, i_test = next(gss.split(base, y, groups=base["gdt"]))
+
+
+def gini_test(labels):
+    """Gini sur le test d'un score égal au taux de défaut du segment en apprentissage."""
+    lab = pd.Series(np.asarray(labels), index=base.index)
+    taux_app = y.iloc[i_app].groupby(lab.iloc[i_app]).mean()
+    score = lab.iloc[i_test].map(taux_app).fillna(y.iloc[i_app].mean())
+    return round(2 * roc_auc_score(y.iloc[i_test], score) - 1, 4)
+
+
+# --- 4.1 Matrice pour le clustering --------------------------------------------
+VAR_CLUST_NUM = ["nb_tiers", "CRTOC_AG_MVTAFF_IND_0010", "engagement", "age_PM_ans",
+                 "age_PP_ans", "anciennete_ans", "CRTAD_IND_0042",
+                 "nb_produits_distincts", "nb_AC_distincts", "part_immo_engagement"]
+VAR_MONTANTS = ["CRTOC_AG_MVTAFF_IND_0010", "engagement", "CRTAD_IND_0042"]  # passées en log
+VAR_CLUST_BIN = ["has_engagement", "flux_pro", "CA_manquant", "a_epargne_salariale",
+                 "a_interfimo", "a_immo_hypotheque", "defaut_12m_passes"]
+VAR_CLUST_CAT = ["type_PM_PP", "naf_section"]
+
+
+def matrice_clustering(data):
+    """Log des montants, écrêtage 1-99 %, imputation par la médiane, indicatrices."""
+    X = pd.DataFrame(index=data.index)
+    for col in VAR_CLUST_NUM:
+        s = pd.to_numeric(data[col], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+        if s.isna().all():
+            print(f"  {col} : entièrement manquante sur le périmètre -> écartée du clustering")
+            continue
+        if col in VAR_MONTANTS:
+            s = np.log1p(s.clip(lower=0))
+        bas, haut = s.quantile([0.01, 0.99])
+        X[col] = s.clip(bas, haut).fillna(s.median())
+    for col in VAR_CLUST_BIN:
+        X[col] = pd.to_numeric(data[col], errors="coerce").fillna(0).astype(float)
+    cat = data[VAR_CLUST_CAT].astype("string").fillna("Manquant")
+    return X.join(pd.get_dummies(cat, prefix=VAR_CLUST_CAT, dtype=float))
+
+
+print("\nValeurs manquantes des variables du clustering sur le périmètre (%) :")
+print((base[VAR_CLUST_NUM + VAR_CLUST_BIN].isna().mean() * 100).round(2).to_string())
+
+X_clust = matrice_clustering(base)
+reste_nan = X_clust.columns[X_clust.isna().any()].tolist()
+assert not reste_nan, f"NaN restants dans la matrice du clustering : {reste_nan}"
+Z = StandardScaler().fit_transform(X_clust)
+print("Variables du clustering :", X_clust.shape[1])
+
+
+def profil_segments(labels, nom):
+    """Effectifs, taux de défaut et profil moyen de chaque segment (agrégats)."""
+    d = base.assign(segment=np.asarray(labels))
+    groupes = d.groupby("segment")
+    t = groupes[CIBLE].agg(["size", "sum", "mean"])
+    t.columns = ["effectif", "nb_defauts", "taux_defaut_%"]
+    t["part_%"] = (t["effectif"] / len(d) * 100).round(2)
+    t["taux_defaut_%"] = (t["taux_defaut_%"] * 100).round(2)
+    t["part_PP_%"] = (groupes["type_PM_PP"].apply(lambda s: (s == "PP").mean()) * 100).round(1)
+    t["section_NAF_principale"] = groupes["naf_section"].agg(
+        lambda s: s.value_counts().index[0] if s.notna().any() else "Manquant")
+    print(f"\n{nom} — taille et risque des segments :")
+    print(t.to_string())
+    print(f"\n{nom} — médianes des variables quantitatives :")
+    print(groupes[VAR_CLUST_NUM].median().round(2).T.to_string())
+    print(f"\n{nom} — part des indicateurs à 1 (%) :")
+    bin_ = d[VAR_CLUST_BIN].apply(pd.to_numeric, errors="coerce").astype(float)
+    print((bin_.groupby(d["segment"]).mean() * 100).round(1).T.to_string())
+    _, resume = analyse_quali(d, "segment")
+    print(f"\n{nom} — V de Cramer = {resume['V_Cramer']}, IV = {resume['IV']}, "
+          f"Gini test = {gini_test(labels)}")
+    return resume["IV"]
+
+
+def stabilite_segments(labels):
+    """Effectifs et taux de défaut de chaque segment, en apprentissage et en test."""
+    lab = pd.Series(np.asarray(labels), index=base.index)
+    app, test = lab.iloc[i_app], lab.iloc[i_test]
+    return pd.DataFrame({
+        "effectif_app": y.iloc[i_app].groupby(app).size(),
+        "taux_def_app_%": (y.iloc[i_app].groupby(app).mean() * 100).round(2),
+        "effectif_test": y.iloc[i_test].groupby(test).size(),
+        "taux_def_test_%": (y.iloc[i_test].groupby(test).mean() * 100).round(2),
+    }).sort_values("taux_def_app_%")
+
+
+def iv_segments(labels):
+    return analyse_quali(base.assign(segment=np.asarray(labels)), "segment")[1]["IV"]
+
+
+# --- 4.2 K-means sur toute la base -------------------------------------------------
+# Choix de k : l'inertie (chercher un coude) et surtout le Gini test, puisque le
+# but est de séparer des niveaux de risque. La silhouette, qui exigerait un
+# échantillon, n'est pas calculée.
+resultats_km, labels_km_par_k = [], {}
+for k in NB_SEGMENTS:
+    km = KMeans(n_clusters=k, n_init=10, random_state=SEED).fit(Z)
+    labels_km_par_k[k] = km.labels_
+    resultats_km.append({"methode": "K-means", "nb_segments": k,
+                         "inertie": round(km.inertia_, 0),
+                         "taille_min_segment_%": round(np.bincount(km.labels_).min() / len(Z) * 100, 2),
+                         "IV": iv_segments(km.labels_), "gini_test": gini_test(km.labels_)})
+resultats_km = pd.DataFrame(resultats_km)
+print("\nK-means — choix du nombre de segments :")
+print(resultats_km.to_string(index=False))
+
+K_KMEANS = K_KMEANS_RETENU or int(resultats_km.loc[resultats_km["gini_test"].idxmax(), "nb_segments"])
+print(f"\nK-means retenu : k = {K_KMEANS}")
+profil_segments(labels_km_par_k[K_KMEANS], "K-means")
+print("\nK-means — stabilité apprentissage / test :")
+print(stabilite_segments(labels_km_par_k[K_KMEANS]).to_string())
+
+# --- 4.3 Arbre de décision (supervisé) ---------------------------------------------
+# Le nombre de segments est fixé par max_leaf_nodes : l'arbre fait d'abord la
+# meilleure coupure, où qu'elle soit, ce qui permet des segments asymétriques
+# (ex. PP / PM, puis PM coupé en deux). Valeurs brutes pour des seuils lisibles ;
+# -1 code les valeurs manquantes.
+VAR_ARBRE_CAT = ["type_PM_PP", "naf_section", "cj_niv1"]
+X_arbre = pd.DataFrame(index=base.index)
+for col in VAR_CLUST_NUM + ["MNT_HA102"]:
+    X_arbre[col] = pd.to_numeric(base[col], errors="coerce").astype(float).fillna(-1)
+for col in VAR_CLUST_BIN:
+    X_arbre[col] = pd.to_numeric(base[col], errors="coerce").fillna(0).astype(float)
+X_arbre = X_arbre.join(pd.get_dummies(base[VAR_ARBRE_CAT].astype("string").fillna("Manquant"),
+                                      prefix=VAR_ARBRE_CAT, dtype=float))
+
+resultats_arbre, feuilles_par_k, arbres_par_k = [], {}, {}
+for k in NB_SEGMENTS:
+    arbre = DecisionTreeClassifier(
+        max_leaf_nodes=k,
+        min_samples_leaf=max(1, int(PART_MIN_FEUILLE * len(i_app))),
+        random_state=SEED,
+    ).fit(X_arbre.iloc[i_app], y.iloc[i_app])
+    arbres_par_k[k] = arbre
+    feuilles = arbre.apply(X_arbre)
+    feuilles_par_k[k] = feuilles
+    proba = arbre.predict_proba(X_arbre)[:, 1]
+
+    print(f"\nArbre à {k} segments (feuilles d'au moins {PART_MIN_FEUILLE:.0%} de l'apprentissage) :")
+    print(export_text(arbre, feature_names=list(X_arbre.columns), decimals=2, show_weights=True))
+    print("Stabilité apprentissage / test :")
+    print(stabilite_segments(feuilles).to_string())
+
+    resultats_arbre.append({
+        "methode": "Arbre", "nb_segments": arbre.get_n_leaves(),
+        "taille_min_segment_%": round(pd.Series(feuilles).value_counts(normalize=True).min() * 100, 2),
+        "IV": iv_segments(feuilles),
+        "gini_app": round(2 * roc_auc_score(y.iloc[i_app], proba[i_app]) - 1, 4),
+        "gini_test": round(2 * roc_auc_score(y.iloc[i_test], proba[i_test]) - 1, 4),
+        "variables_utilisees": ", ".join(X_arbre.columns[arbre.feature_importances_ > 0]),
+    })
+resultats_arbre = pd.DataFrame(resultats_arbre)
+
+NB_FEUILLES = NB_FEUILLES_RETENU or int(
+    NB_SEGMENTS[int(resultats_arbre["gini_test"].values.argmax())])
+print(f"\nArbre retenu : {NB_FEUILLES} segments")
+profil_segments(feuilles_par_k[NB_FEUILLES], "Arbre")
+
+# --- 4.4 Comparaison ----------------------------------------------------------------
+print("\nComparaison des segmentations (Gini test d'un score = taux du segment) :")
+comparaison = pd.concat([resultats_km, resultats_arbre], ignore_index=True)
+print(comparaison.drop(columns=["variables_utilisees", "inertie", "gini_app"], errors="ignore")
+      .to_string(index=False))
+
+print(f"\nCroisement K-means (k={K_KMEANS}) x arbre ({NB_FEUILLES} segments), effectifs :")
+print(pd.crosstab(labels_km_par_k[K_KMEANS], feuilles_par_k[NB_FEUILLES],
+                  rownames=["kmeans"], colnames=["arbre"]).to_string())
+
+# --- 4.5 Tracé des arbres ------------------------------------------------------------
+# Chaque nœud affiche : la règle de coupure, la part de l'apprentissage
+# (samples, en %) et la répartition non-défaut / défaut (value, en proportion).
+# Les figures ne contiennent que des agrégats ; elles sont enregistrées dans
+# report/figures pour le rapport LaTeX.
+DOSSIER_FIGURES = Path("report/figures")
+DOSSIER_FIGURES.mkdir(parents=True, exist_ok=True)
+
+for k, arbre in arbres_par_k.items():
+    fig, ax = plt.subplots(figsize=(4 + 3 * arbre.get_n_leaves(), 2.5 + 1.8 * arbre.get_depth()))
+    plot_tree(
+        arbre,
+        feature_names=list(X_arbre.columns),
+        class_names=["non-défaut", "défaut"],
+        proportion=True,   # parts et taux plutôt qu'effectifs bruts
+        impurity=False,
+        filled=True,       # couleur plus foncée = classe plus majoritaire
+        rounded=True,
+        precision=3,
+        fontsize=10,
+        ax=ax,
+    )
+    ax.set_title(f"Arbre de segmentation à {arbre.get_n_leaves()} segments "
+                 f"(Gini test = {resultats_arbre.loc[NB_SEGMENTS.index(k), 'gini_test']:.3f})")
+    fig.tight_layout()
+    fig.savefig(DOSSIER_FIGURES / f"arbre_{k}_segments.png", dpi=200, bbox_inches="tight")
+    plt.show()

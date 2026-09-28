@@ -1,0 +1,373 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+% Noms de variables de la base (gère les tirets bas)
+\newcommand{\varname}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\title{Segmentation d'un portefeuille de professionnels\\[0.3em]
+\large Revue de la littérature et application à la base Pro ENSAI}
+\author{Projet de scoring -- ENSAI 3A}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Cette note fait le point sur la segmentation des modèles de probabilité de défaut (PD) pour une clientèle de professionnels. Elle recense les axes de segmentation étudiés dans la littérature sur les petites et moyennes entreprises (taille, type de client, secteur, âge, information disponible, historique de défaut). Elle présente ensuite les méthodes qui permettent de les tester et les critères de décision. Elle rapproche enfin ces axes des variables de la base Pro ENSAI. Le message principal est prudent : une segmentation ne se justifie que si les facteurs de risque changent d'un segment à l'autre, et elle doit toujours être comparée à un modèle unique.
+\end{abstract}
+
+\tableofcontents
+
+%==============================================================================
+\section{Introduction}
+%==============================================================================
+
+La base Pro ENSAI décrit des groupes de tiers professionnels (\varname{gdt}) observés chaque mois (\varname{datdelhis}). La cible \varname{ddefaut_ndb} indique un défaut dans les douze mois qui suivent l'observation. Cette population est beaucoup plus hétérogène qu'une clientèle de particuliers. Un plombier en entreprise individuelle, un cabinet d'avocats, une SARL de commerce et une société civile immobilière (SCI) n'ont ni le même niveau de risque, ni le même mécanisme de défaut, ni les mêmes données disponibles.
+
+La question de la segmentation est donc double : faut-il estimer plusieurs modèles plutôt qu'un seul, et, si oui, selon quels critères découper la population ? La littérature sur le risque des PME fournit des axes candidats. La littérature générale sur le \emph{credit scoring} fournit les méthodes pour les tester et un garde-fou méthodologique. Le tableau~\ref{tab:etudes} résume les études empiriques les plus directement utiles.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Principales études empiriques sur la segmentation du risque des PME}
+\label{tab:etudes}
+\begin{tabularx}{\textwidth}{@{}p{2.6cm}p{4.2cm}p{2.2cm}L@{}}
+\toprule
+\textbf{Étude} & \textbf{Données} & \textbf{Méthode} & \textbf{Résultat pour la segmentation} \\
+\midrule
+Altman et Sabato (2007) & Plus de 2\,000 entreprises américaines (CA < 65~M\$), 1994--2002 & Logit sur panel, horizon 1 an & Modèle PME près de 30\,\% plus performant hors échantillon qu'un modèle générique d'entreprise \\
+\addlinespace
+Gupta, Gregoriou et Healy (2015) & PME britanniques, 2000--2009 & Modèles de durée à temps discret & Micro à part ; petites et moyennes modélisables ensemble \\
+\addlinespace
+El Kalak et Hudson (2016) & 11\,117 entreprises américaines dont 465 faillites, 1980--2013 & Modèles de durée à temps discret & Moyennes comme l'ensemble des PME ; micro et petites à part \\
+\addlinespace
+Lazo, Calabrese et Bravo (2020) & 161\,163 prêts agricoles chiliens, 2007--2013 & Logit, réseau de neurones, forêt aléatoire & Un modèle par segment (particuliers, PME, grandes exploitations) bat une variable de segment \\
+\addlinespace
+Rikkers et Thibeault (2011) & Prêts bancaires à des PME & Modèles sectoriels contre générique & Gain faible, sauf dans les services \\
+\addlinespace
+Norden et Weber (2010) & Emprunteurs d'une banque universelle allemande (entreprises, petites entreprises, particuliers) & Analyse des comptes avant défaut & Signaux de compte environ 12 mois avant le défaut, surtout utiles pour petites entreprises et particuliers \\
+\addlinespace
+Yao, Levy-Chapira et Margaryan (2017) & Clients entreprises de Société Générale, 2009--2014, moins de 6\,\% de défauts & Logit, forêt aléatoire, boosting & Données de compte meilleures que les ratios financiers (en boosting) ; combinaison la meilleure \\
+\addlinespace
+Modina et al.\ (2023) & 13\,081 PME italiennes, 111 banques coopératives & Probit, horizons 1 et 2 ans & Lignes de crédit et dépassements améliorent la prédiction ; effets variables selon secteur et région \\
+\addlinespace
+Bijak et Thomas (2012) & Deux banques britanniques, un bureau de crédit européen & CART/CHAID puis logit ; LOTUS & Aucun modèle multi-segments nettement meilleur que le modèle unique \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%==============================================================================
+\section{Pourquoi segmenter ?}
+%==============================================================================
+
+Les manuels de référence \cite{thomas2017,siddiqi2017} avancent trois familles de raisons.
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Raisons statistiques.} Si l'effet d'une variable sur le défaut change d'une sous-population à l'autre (interaction), un modèle unique linéaire dans le logit l'estime mal. Des modèles séparés captent ces interactions sans les spécifier une à une.
+  \item \textbf{Raisons liées aux données.} Certaines sous-populations n'ont pas les mêmes informations : pas de bilan, pas de crédit, compte peu mouvementé. Un modèle unique doit alors traiter des valeurs manquantes structurelles, alors qu'un modèle par segment n'utilise que les variables disponibles.
+  \item \textbf{Raisons opérationnelles et réglementaires.} La banque gère différemment ses marchés (professionnels, agriculteurs, professions libérales), et la réglementation distingue les expositions \og retail \fg{} et \og entreprises \fg{} \cite{crr}. Les segments doivent pouvoir être expliqués au métier et au superviseur.
+\end{enumerate}
+
+La segmentation a aussi un coût. Chaque segment dispose de moins de défauts, ce qui rend les estimations moins précises. Le nombre de modèles à construire, à suivre et à valider augmente. Banasik, Crook et Thomas \cite{banasik1996} se demandaient déjà s'il valait la peine de construire un score par sous-population de demandeurs de crédit plutôt qu'un score pour l'ensemble. Bijak et Thomas \cite{bijak2012} reprennent la question sur les données de deux grandes banques britanniques et d'un bureau de crédit européen. Ils comparent des segmentations en deux temps (arbre CART ou CHAID, puis une régression logistique par segment) à une méthode simultanée (LOTUS). Sur aucun des jeux de données, les modèles multi-segments ne font nettement mieux qu'un modèle unique, et les approches en deux temps et simultanée font jeu égal. Ce résultat structure toute la suite : \textbf{un modèle unique doit toujours servir de référence}.
+
+%==============================================================================
+\section{Les axes de segmentation dans la littérature sur les PME}
+%==============================================================================
+
+\subsection{La taille}
+
+\paragraph{PME contre grandes entreprises.} Dietsch et Petey \cite{dietsch2004} estiment un modèle de risque de crédit à un facteur sur des PME françaises et allemandes. Les PME sont en moyenne plus risquées que les grandes entreprises, mais leurs défauts sont très peu corrélés entre eux : les corrélations d'actifs sont de 1 à 3\,\% en moyenne et diminuent avec la taille. Cet argument soutient le traitement des petites PME comme un portefeuille de détail.
+
+Altman et Sabato \cite{altman2007} construisent un modèle de défaut à un an propre aux PME. Ils utilisent une régression logistique sur un panel de plus de 2\,000 entreprises américaines dont le chiffre d'affaires est inférieur à 65 millions de dollars, sur la période 1994--2002. Hors échantillon, leur modèle prédit près de 30\,\% mieux qu'un modèle générique d'entreprise. Les PME ne sont donc pas de \og petites grandes entreprises \fg{}.
+
+\paragraph{À l'intérieur des PME.} La définition européenne \cite{ue2003} distingue les micro, petites et moyennes entreprises. Gupta, Gregoriou et Healy \cite{gupta2015} estiment, sur des PME britanniques observées de 2000 à 2009, des modèles de durée à temps discret séparés pour chaque catégorie. Ces modèles utilisent des informations financières et non financières et contrôlent la conjoncture et l'âge de l'entreprise. Ils comparent ces modèles à un modèle commun à toutes les PME. Les micro-entreprises ont des facteurs de risque nettement différents. En revanche, presque les mêmes variables expliquent le défaut des petites et des moyennes entreprises, qui peuvent donc être modélisées ensemble.
+
+El Kalak et Hudson \cite{elkalak2016} refont l'exercice sur 11\,117 entreprises américaines non financières, dont 465 ont fait faillite entre 1980 et 2013. Le modèle des moyennes entreprises retient presque les mêmes variables que celui de l'ensemble des PME. En revanche, les micro et les petites entreprises doivent être traitées à part.
+
+\paragraph{Enseignement.} Les deux études s'accordent sur les micro-entreprises, mais divergent sur les petites. Une segmentation intuitive peut n'apporter aucun gain, et le bon découpage dépend des données : il faut le tester plutôt que le supposer.
+
+\paragraph{Mesurer la taille sans bilan.} Pour les petites entreprises, le chiffre d'affaires déclaré est souvent absent ou ancien. Yao, Levy-Chapira et Margaryan \cite{yao2017} relèvent un autre problème : une entreprise peut avoir des comptes dans plusieurs banques, si bien que la taille du compte observé ne reflète pas celle de l'entreprise. Ils normalisent donc les variables de compte par la moyenne des flux créditeurs mensuels des deux dernières années, qui mesure la taille \emph{du compte} et joue le rôle d'un chiffre d'affaires. Norden et Weber \cite{norden2010} normalisent, eux, par le montant de la ligne de crédit. Cette normalisation neutralise l'effet taille sans segmenter.
+
+\subsection{La forme juridique et le type de client}
+
+Lazo, Calabrese et Bravo \cite{lazo2020} étudient 161\,163 prêts accordés par une entreprise chilienne à des clients de l'agriculture entre 2007 et 2013. Ils répartissent les clients en particuliers, PME et grandes exploitations, et comparent régression logistique, réseau de neurones et forêt aléatoire. Comme les segments ont des comportements de risque différents, un modèle par segment fait mieux qu'un modèle unique qui inclut le segment comme variable. Les variables de comportement de remboursement apportent deux fois plus de pouvoir prédictif que les variables propres à l'activité agricole. C'est l'étude la plus proche d'une distinction entre entrepreneurs individuels et sociétés.
+
+Chez l'entrepreneur individuel, patrimoine privé et patrimoine professionnel sont mêlés. Berger, Frame et Miller \cite{berger2005} rappellent que les modèles de \emph{small business credit scoring} utilisés par les banques américaines sont nés d'un constat : l'historique de crédit personnel du dirigeant prédit fortement le remboursement de l'entreprise. Ces modèles utilisent donc les revenus, l'endettement, le patrimoine et les incidents passés du dirigeant, issus des bureaux de crédit aux particuliers. Le mécanisme de défaut d'un entrepreneur individuel est ainsi en partie celui d'un particulier. Celui d'une société dépend davantage de son activité et de sa structure financière.
+
+Les SCI sont un cas à part. Ce sont des structures de détention immobilière sans véritable activité commerciale. Leur capacité de remboursement dépend des loyers perçus et de la valeur du bien, pas d'un chiffre d'affaires. La réglementation reconnaît cette logique pour les financements d'immobilier générateur de revenus, classés dans les financements spécialisés \cite{crr}. Nous n'avons pas trouvé d'étude académique consacrée au risque des SCI : ce segment se justifie par son mécanisme de défaut plus que par des résultats empiriques.
+
+\subsection{Le secteur d'activité}
+
+Rikkers et Thibeault \cite{rikkers2011} montrent que les ratios financiers des PME varient selon le secteur, et que le secteur, mesuré par son \emph{weight of evidence}, est une variable significative du défaut. Les modèles propres à un secteur (commerce, services, industrie) retiennent d'autres variables ou d'autres pondérations que le modèle générique. Ils ne font pourtant qu'un peu mieux qu'un modèle générique qui intègre l'effet secteur, sauf dans les services, où le modèle dédié fait nettement mieux. Modina et al.\ \cite{modina2023} observent aussi, sur des PME italiennes, que le lien entre les indicateurs (bilan, relation bancaire) et le défaut varie selon les secteurs et les zones géographiques.
+
+\paragraph{Enseignement.} En pratique, le secteur est le plus souvent traité comme une variable du modèle. Il ne devient un axe de segmentation que pour les activités dont le fonctionnement est vraiment à part : professions libérales, immobilier, agriculture.
+
+\subsection{L'âge et la maturité}
+
+Les jeunes entreprises font plus souvent défaut et sont moins documentées. Altman, Sabato et Wilson \cite{altman2010} utilisent plus de 5,8 millions de jeux de comptes d'entreprises britanniques non cotées, dont plus de 66\,000 ont fait défaut entre 2000 et 2007. Des informations non financières améliorent nettement la prédiction des modèles propres aux PME : actions en justice des créanciers pour impayés, historique de dépôt des comptes, opinion des commissaires aux comptes et caractéristiques de l'entreprise, dont son âge. L'âge sert le plus souvent de variable explicative. Il peut justifier un segment lorsque les entreprises récentes n'ont pas encore d'historique de compte ou de bilan, car les données disponibles changent alors.
+
+\subsection{La nature de l'information disponible}
+
+Pour les petites entreprises, la banque dispose souvent de peu de bilans fiables, mais d'un historique de compte très riche. Mester, Nakamura et Renault \cite{mester2007} l'établissent sur les petites entreprises clientes d'une banque canadienne. Les variations mensuelles des créances clients se lisent dans les comptes de transaction, et un encours supérieur à la valeur des garanties annonce les dégradations de notation et les pertes sur prêts. Norden et Weber \cite{norden2010} montrent, sur les emprunteurs d'une banque universelle allemande, que l'utilisation des lignes de crédit, les dépassements d'autorisation et les flux entrants s'écartent de la normale environ douze mois avant le défaut. Ces mesures d'activité de compte améliorent fortement la prédiction, surtout pour les petites entreprises et les particuliers.
+
+Yao et al.\ \cite{yao2017} travaillent sur les clients entreprises de Société Générale entre 2009 et 2014, avec moins de 6\,\% de défauts. Ils construisent 30 variables de compte à partir de deux ans d'historique mensuel. En boosting, ces variables atteignent une AUC de test de 79,7\,\%, contre 76,2\,\% pour les ratios financiers et les informations qualitatives sur l'entreprise, et 84,2\,\% pour la combinaison des deux sources. En régression logistique, l'avantage des données de compte disparaît (70,9\,\% contre 75,3\,\%), ce que les auteurs attribuent à la forte corrélation entre ces variables. Les variables les plus importantes portent sur les dépassements d'autorisation et les flux entrants. Modina et al.\ \cite{modina2023} aboutissent à la même conclusion sur 13\,081 PME italiennes financées par 111 banques coopératives. L'utilisation et les dépassements des lignes de crédit, ainsi que les dépassements sur les prêts à long terme, prédisent le défaut à un et deux ans, et améliorent la prédiction quand on les ajoute aux données comptables.
+
+\paragraph{Conséquence pour la segmentation.} Les clients dont le compte \og raconte \fg{} l'activité (flux professionnels réguliers, nombreuses écritures) et ceux dont le compte est peu représentatif (SCI, compte secondaire, client sans crédit) ne peuvent pas être scorés avec les mêmes variables. La disponibilité de l'information est donc un axe de segmentation à part entière.
+
+\subsection{L'historique de défaut}
+
+L'historique de défaut est une variable de comportement, et il est d'abord l'un des meilleurs prédicteurs d'un score. Il a pourtant un statut particulier. Les lignes directrices de l'EBA sur la définition du défaut \cite{eba2016} imposent une période probatoire après la sortie du défaut : au moins trois mois, et au moins un an pour les expositions restructurées. Pendant cette période, le risque est surtout un risque de rechute. Il dépend de la manière dont le défaut a été résolu plus que de l'activité du compte, et les variables de compte sont souvent faussées par la régularisation. Les clients en période probatoire peuvent donc être traités à part : par un segment dédié, par une variable du modèle ou par une règle de plancher de PD, selon les volumes disponibles.
+
+%==============================================================================
+\section{Variables de segmentation et variables du modèle}
+%==============================================================================
+
+La littérature suggère un critère simple pour distinguer les deux rôles :
+\begin{itemize}[leftmargin=*]
+  \item si un groupe déplace seulement le \textbf{niveau} de risque, il suffit d'une variable dans le modèle ;
+  \item s'il change \textbf{l'effet des autres variables} (autres coefficients, autres variables pertinentes) ou les \textbf{données disponibles}, il justifie un segment.
+\end{itemize}
+
+C'est exactement ce que testent Gupta et al.\ \cite{gupta2015}, El Kalak et Hudson \cite{elkalak2016} et Rikkers et Thibeault \cite{rikkers2011}. Il en découle quatre qualités attendues d'une variable de segmentation.
+
+\begin{description}[leftmargin=*]
+  \item[Stabilité.] Sur un panel mensuel, une variable qui bouge chaque mois (solde, jours débiteurs) ferait changer les clients de segment et donc de grille. Cela produirait des sauts de PD sans rapport avec le risque et compliquerait le suivi et le \emph{backtesting}.
+  \item[Volumes.] Une variable très prédictive concentre les défauts d'un côté de la coupure et laisse l'autre segment avec trop peu de défauts pour estimer et valider un modèle. Pluto et Tasche \cite{pluto2005} proposent une méthode prudente pour estimer des PD sur des portefeuilles qui comptent très peu de défauts, mais il vaut mieux éviter de créer de tels segments.
+  \item[Absence de circularité.] Une variable presque confondue avec la cible (arriérés à date, dépassements non autorisés) définit un segment \og déjà en difficulté \fg{} qui n'apprend rien. Les arriérés de 90 jours servent plutôt à délimiter le périmètre de modélisation.
+  \item[Interprétabilité.] Les segments doivent correspondre à des populations que le métier reconnaît et que la réglementation accepte \cite{crr,eba2017}.
+\end{description}
+
+Les variables de comportement servent donc en général au modèle. Les exceptions sont celles qui changent les données disponibles ou le mécanisme de défaut : détention d'un crédit, représentativité du compte, période probatoire.
+
+%==============================================================================
+\section{Méthodes pour construire et tester une segmentation}
+%==============================================================================
+
+\subsection{Segmentation experte}
+
+Les segments sont définis a priori à partir de la connaissance métier ou réglementaire : marché de la banque, forme juridique, secteur, taille. C'est l'approche la plus courante en pratique \cite{siddiqi2017}. Elle est facile à expliquer, mais son apport doit être vérifié statistiquement.
+
+\subsection{Segmentation par arbre}
+
+Un arbre de décision appliqué à la cible, comme CHAID \cite{kass1980} ou CART \cite{breiman1984}, propose des coupures qui maximisent l'écart de taux de défaut entre segments. Un modèle logistique est ensuite estimé dans chaque feuille. Cette approche a une limite : elle segmente selon le \emph{niveau} de risque, alors que la segmentation doit capter des \emph{différences de mécanisme}. Les segments obtenus reprennent souvent les variables les plus prédictives, qu'un modèle unique aurait de toute façon intégrées.
+
+\subsection{Segmentation et modélisation simultanées}
+
+D'autres méthodes estiment en même temps les segments et un modèle logistique dans chaque segment. LOTUS \cite{chan2004} et les \emph{logistic model trees} \cite{landwehr2005} choisissent les coupures qui améliorent l'ajustement des modèles des feuilles. Ces méthodes ciblent directement les interactions, c'est-à-dire la bonne raison de segmenter. Dans l'étude de Bijak et Thomas \cite{bijak2012}, LOTUS ne fait pourtant pas mieux que les approches en deux temps, et aucune approche ne bat nettement le modèle unique.
+
+%==============================================================================
+\section{Critères de décision}
+%==============================================================================
+
+Une segmentation candidate est retenue si elle satisfait l'ensemble des critères suivants.
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Gain par rapport au modèle unique.} On compare, sur un échantillon de test et si possible hors période (\emph{out-of-time}), l'AUC ou le Gini d'un modèle unique, d'un modèle unique avec l'indicateur de segment et des modèles par segment. C'est le protocole de Lazo et al.\ \cite{lazo2020} et de Bijak et Thomas \cite{bijak2012}. Le gain doit être significatif, par exemple selon le test de DeLong, et pas seulement positif.
+  \item \textbf{Différence de mécanisme.} Les variables retenues ou leurs coefficients doivent différer d'un segment à l'autre, comme dans Gupta et al.\ \cite{gupta2015}. Un test d'interaction dans le modèle unique (segment $\times$ variable) le vérifie directement.
+  \item \textbf{Volumes suffisants.} Chaque segment doit contenir assez de défauts pour estimer, calibrer et valider un modèle.
+  \item \textbf{Stabilité.} Les segments et leurs taux de défaut doivent rester stables dans le temps. La part de clients qui changent de segment d'un mois à l'autre et l'indice de stabilité de population (PSI) le mesurent.
+  \item \textbf{Conformité et lisibilité.} La segmentation doit rester compatible avec les exigences sur la structure des systèmes de notation \cite{crr,eba2017} et compréhensible par le métier.
+\end{enumerate}
+
+%==============================================================================
+\section{Application à la base Pro ENSAI}
+%==============================================================================
+
+\subsection{Correspondance entre axes et variables}
+
+Le tableau~\ref{tab:axes} rapproche chaque axe de la littérature des variables disponibles dans la base.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Axes de segmentation et variables de la base Pro ENSAI}
+\label{tab:axes}
+\begin{tabularx}{\textwidth}{@{}p{2.8cm}p{5.2cm}L@{}}
+\toprule
+\textbf{Axe} & \textbf{Variables} & \textbf{Remarque} \\
+\midrule
+Type de client & \varname{type_PM_PP}, \varname{CODETAJUR}, \varname{code_marche_v2}, \varname{nb_tiers} & Entrepreneur individuel contre société ; SCI repérables par la catégorie juridique INSEE (654x) ; marché interne de la banque \\
+\addlinespace
+Secteur & \varname{CODNAF2}, \varname{CODACVPRO_modif} & Regroupement par division ou section NAF ; repérage des professions libérales \\
+\addlinespace
+Taille & \varname{MNT_HA102}, \varname{CRTOC_IND_0010}, \varname{CRTOC_AG_MVTAFF_IND_0010}, \varname{engagement}, \varname{TOTAL_EPS_PRO_IND_0208} & Chiffre d'affaires souvent manquant ; le mouvement d'affaires mesure la taille du compte, comme chez Yao et al. ; l'épargne salariale signale des salariés \\
+\addlinespace
+Âge & \varname{AGE_PM_EN_MOIS}, \varname{AGE_PP_EN_MOIS}, \varname{ANCIENNETE_modif} & Âge de l'entreprise ou de l'entrepreneur ; ancienneté de la relation \\
+\addlinespace
+Information disponible & \varname{has_engagement}, \varname{CRTOC_TOK_0010}, \varname{CRTAD_IND_0042}, \varname{nb_produits_distincts}, \varname{nb_AC_distincts} & Avec ou sans crédit ; compte représentatif ou non de l'activité \\
+\addlinespace
+Nature de l'activité & \varname{nb_credit_MLT__interfimo}, \varname{nb_credit_immo__hypotheque}, \varname{engagement_immo} & Interfimo cautionne les professions libérales ; crédits hypothécaires et poids de l'immobilier signalent un profil patrimonial \\
+\addlinespace
+Historique de défaut & \varname{Dfo_max_Mm1_Mm3} à \varname{Dfo_max_Mm10_Mm12}, \varname{NBJ_ARR_SS} & Période probatoire ; arriérés de 90 jours pour délimiter le périmètre \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Un schéma candidat}
+
+Le schéma à quatre classes envisagé croise deux axes de la littérature, la forme juridique et le secteur :
+\begin{itemize}[leftmargin=*]
+  \item \textbf{EI profession libérale} : revenus et financements spécifiques (cautions Interfimo), risque proche de celui de la personne ;
+  \item \textbf{EI hors profession libérale} : artisans et commerçants, patrimoine privé et professionnel mêlés ;
+  \item \textbf{SCI} : détention immobilière, compte peu représentatif d'une activité, risque lié aux loyers et au bien ;
+  \item \textbf{Autres personnes morales} : sociétés d'exploitation, pour lesquelles le mouvement d'affaires et les variables de compte sont les plus informatifs.
+\end{itemize}
+
+Deux axes restent à confronter à ce schéma : la disponibilité de l'information (\varname{has_engagement}, flux professionnels) et la période probatoire. Ils pourraient conduire à des sous-segments ou à des traitements spécifiques plutôt qu'à des modèles séparés.
+
+\subsection{Démarche proposée}
+
+\begin{enumerate}[leftmargin=*]
+  \item Décrire chaque axe candidat : effectifs, nombre de défauts et taux de défaut par modalité, taux de valeurs manquantes par groupe.
+  \item Construire le schéma candidat et vérifier la cohérence des codes (\varname{type_PM_PP} contre catégorie juridique, marché contre forme juridique).
+  \item Estimer un modèle unique de référence, puis un modèle unique avec l'indicateur de segment, puis un modèle par segment, sur un découpage apprentissage/test par groupe de tiers et hors période.
+  \item Comparer les performances, tester les interactions et vérifier les volumes et la stabilité des segments.
+  \item Ne retenir que les segments qui apportent un gain significatif et un mécanisme de risque différent.
+\end{enumerate}
+
+%==============================================================================
+\section{Conclusion}
+%==============================================================================
+
+La littérature sur les PME converge sur quatre points. La taille, le type de client et la nature de l'information disponible sont les axes de segmentation les mieux étayés, même si le bon découpage par taille varie selon les études. Le secteur est en général mieux traité comme une variable, sauf pour des activités vraiment à part. Les variables de compte courant, qui forment l'essentiel de la base Pro ENSAI, sont très prédictives mais n'ont pas le même sens pour tous les clients, ce qui justifie de séparer les clients dont le compte reflète l'activité des autres. Enfin, aucune segmentation n'est bonne par principe : elle doit apporter un gain mesurable par rapport à un modèle unique, reposer sur des volumes suffisants et rester stable dans le temps.
+
+%==============================================================================
+\begin{thebibliography}{99}
+%==============================================================================
+
+\bibitem{altman2007}
+E.~I. Altman et G.~Sabato (2007).
+\newblock Modelling credit risk for SMEs: evidence from the U.S. market.
+\newblock \emph{Abacus}, 43(3), 332--357.
+
+\bibitem{altman2010}
+E.~I. Altman, G.~Sabato et N.~Wilson (2010).
+\newblock The value of non-financial information in small and medium-sized enterprise risk management.
+\newblock \emph{Journal of Credit Risk}, 6(2), 95--127.
+
+\bibitem{banasik1996}
+J.~Banasik, J.~Crook et L.~Thomas (1996).
+\newblock Does scoring a subpopulation make a difference?
+\newblock \emph{International Review of Retail, Distribution and Consumer Research}, 6(2), 180--195.
+
+\bibitem{berger2005}
+A.~N. Berger, W.~S. Frame et N.~H. Miller (2005).
+\newblock Credit scoring and the availability, price, and risk of small business credit.
+\newblock \emph{Journal of Money, Credit and Banking}, 37(2), 191--222.
+
+\bibitem{bijak2012}
+K.~Bijak et L.~C. Thomas (2012).
+\newblock Does segmentation always improve model performance in credit scoring?
+\newblock \emph{Expert Systems with Applications}, 39(3), 2433--2442.
+
+\bibitem{breiman1984}
+L.~Breiman, J.~Friedman, R.~Olshen et C.~Stone (1984).
+\newblock \emph{Classification and Regression Trees}.
+\newblock Wadsworth, Belmont.
+
+\bibitem{chan2004}
+K.-Y. Chan et W.-Y. Loh (2004).
+\newblock LOTUS: an algorithm for building accurate and comprehensible logistic regression trees.
+\newblock \emph{Journal of Computational and Graphical Statistics}, 13(4), 826--852.
+
+\bibitem{dietsch2004}
+M.~Dietsch et J.~Petey (2004).
+\newblock Should SME exposures be treated as retail or corporate exposures? A comparative analysis of default probabilities and asset correlations in French and German SMEs.
+\newblock \emph{Journal of Banking \& Finance}, 28(4), 773--788.
+
+\bibitem{eba2016}
+Autorité bancaire européenne (2016).
+\newblock \emph{Orientations sur l'application de la définition du défaut au titre de l'article 178 du règlement (UE) n\textsuperscript{o}~575/2013}, EBA/GL/2016/07.
+
+\bibitem{eba2017}
+Autorité bancaire européenne (2017).
+\newblock \emph{Orientations sur l'estimation des PD et des LGD et le traitement des expositions en défaut}, EBA/GL/2017/16.
+
+\bibitem{elkalak2016}
+I.~El~Kalak et R.~Hudson (2016).
+\newblock The effect of size on the failure probabilities of SMEs: an empirical study on the US market using discrete hazard model.
+\newblock \emph{International Review of Financial Analysis}, 43, 135--145.
+
+\bibitem{gupta2015}
+J.~Gupta, A.~Gregoriou et J.~Healy (2015).
+\newblock Forecasting bankruptcy for SMEs using hazard function: to what extent does size matter?
+\newblock \emph{Review of Quantitative Finance and Accounting}, 45(4), 845--869.
+
+\bibitem{kass1980}
+G.~V. Kass (1980).
+\newblock An exploratory technique for investigating large quantities of categorical data.
+\newblock \emph{Applied Statistics}, 29(2), 119--127.
+
+\bibitem{landwehr2005}
+N.~Landwehr, M.~Hall et E.~Frank (2005).
+\newblock Logistic model trees.
+\newblock \emph{Machine Learning}, 59(1--2), 161--205.
+
+\bibitem{lazo2020}
+D.~Lazo, R.~Calabrese et C.~Bravo (2020).
+\newblock The effects of customer segmentation, borrower behaviors and analytical methods on the performance of credit scoring models in the agribusiness sector.
+\newblock \emph{Journal of Credit Risk}, 16(4), 119--156. doi:10.21314/JCR.2020.272.
+
+\bibitem{mester2007}
+L.~J. Mester, L.~I. Nakamura et M.~Renault (2007).
+\newblock Transactions accounts and loan monitoring.
+\newblock \emph{Review of Financial Studies}, 20(3), 529--556.
+
+\bibitem{modina2023}
+M.~Modina, F.~Pietrovito, C.~Gallucci et V.~Formisano (2023).
+\newblock Predicting SMEs' default risk: evidence from bank-firm relationship data.
+\newblock \emph{Quarterly Review of Economics and Finance}, 89, 254--268.
+
+\bibitem{norden2010}
+L.~Norden et M.~Weber (2010).
+\newblock Credit line usage, checking account activity, and default risk of bank borrowers.
+\newblock \emph{Review of Financial Studies}, 23(10), 3665--3699.
+
+\bibitem{pluto2005}
+K.~Pluto et D.~Tasche (2005).
+\newblock Thinking positively.
+\newblock \emph{Risk}, 18(8), 72--78.
+
+\bibitem{crr}
+Parlement européen et Conseil (2013).
+\newblock Règlement (UE) n\textsuperscript{o}~575/2013 concernant les exigences prudentielles applicables aux établissements de crédit (CRR), notamment articles 123, 147, 153 et 170.
+
+\bibitem{rikkers2011}
+F.~Rikkers et A.~E. Thibeault (2011).
+\newblock Default prediction of small and medium-sized enterprises with industry effects.
+\newblock \emph{International Journal of Banking, Accounting and Finance}, 3(2--3), 207--231.
+
+\bibitem{siddiqi2017}
+N.~Siddiqi (2017).
+\newblock \emph{Intelligent Credit Scoring: Building and Implementing Better Credit Risk Scorecards}, 2\textsuperscript{e}~éd.
+\newblock Wiley, Hoboken.
+
+\bibitem{thomas2017}
+L.~C. Thomas, D.~B. Edelman et J.~N. Crook (2017).
+\newblock \emph{Credit Scoring and Its Applications}, 2\textsuperscript{e}~éd.
+\newblock SIAM, Philadelphie.
+
+\bibitem{ue2003}
+Commission européenne (2003).
+\newblock Recommandation 2003/361/CE concernant la définition des micro, petites et moyennes entreprises.
+\newblock \emph{Journal officiel de l'Union européenne}, L~124, 36--41.
+
+\bibitem{yao2017}
+J.~Yao, M.~Levy-Chapira et M.~Margaryan (2017).
+\newblock Checking account activity and credit default risk of enterprises: an application of statistical learning methods.
+\newblock arXiv:1707.00757.
+
+\end{thebibliography}
+
+\end{document}
