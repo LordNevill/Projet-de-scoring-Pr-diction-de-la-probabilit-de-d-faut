@@ -1,0 +1,25 @@
+# --- Données confidentielles : ne JAMAIS versionner ---
+*.sas7bdat
+*.sas7bcat
+*.parquet
+*.csv
+*.xlsx
+*.xls
+*.pkl
+*.pickle
+*.feather
+*.h5
+*.zip
+data/
+donnees/
+profilage_agrege.txt
+
+# --- Python / Jupyter ---
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# --- Système ---
+.DS_Store
