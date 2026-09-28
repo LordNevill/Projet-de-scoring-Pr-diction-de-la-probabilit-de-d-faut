@@ -13,6 +13,7 @@ import pandas as pd
 from scipy.stats import chi2_contingency, spearmanr
 import statsmodels.api as sm
 from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.preprocessing import StandardScaler
@@ -38,6 +39,36 @@ print(df.dtypes.to_string())
 print("\nNombre de lignes entièrement dupliquées :", df.duplicated().sum())
 print("\nTaux de valeurs manquantes par variable (%) :")
 print((df.isna().mean() * 100).round(2).sort_values(ascending=False).to_string())
+
+
+# =============================================================================
+# Étape 1 bis — Mise de côté de l'échantillon out of sample
+# =============================================================================
+# Une part des gdt est retirée dès le départ et n'est plus touchée jusqu'à la
+# validation finale : ni la segmentation ni les modèles ne la voient. Le tirage
+# se fait par gdt, pour qu'un même client ne soit pas des deux côtés.
+# `df` ne contient ensuite que l'échantillon de développement : la suite du
+# code est inchangée. L'échantillon out of sample est dans `df_oos`.
+
+PART_OOS = 0.2   # part des gdt mis de côté
+SEED_OOS = 2024  # graine fixe : même tirage à chaque exécution sur la même table
+
+gss_oos = GroupShuffleSplit(n_splits=1, test_size=PART_OOS, random_state=SEED_OOS)
+i_dev, i_oos = next(gss_oos.split(df, groups=df["gdt"]))
+df_oos = df.iloc[i_oos].copy()
+df = df.iloc[i_dev].copy()  # .copy() : les ajouts de colonnes plus bas ne touchent pas df_oos
+
+assert not set(df["gdt"]) & set(df_oos["gdt"]), "Un gdt est à la fois en développement et en OOS"
+
+print("\nÉchantillons développement / out of sample :")
+print(pd.DataFrame({
+    "observations": [len(df), len(df_oos)],
+    "gdt_distincts": [df["gdt"].nunique(), df_oos["gdt"].nunique()],
+    "part_obs_%": [round(len(df) / (len(df) + len(df_oos)) * 100, 2),
+                   round(len(df_oos) / (len(df) + len(df_oos)) * 100, 2)],
+    "taux_defaut_%": [round(df["ddefaut_ndb"].mean() * 100, 2),
+                      round(df_oos["ddefaut_ndb"].mean() * 100, 2)],
+}, index=["développement", "out of sample"]).to_string())
 
 
 # =============================================================================
@@ -781,27 +812,314 @@ controle = df.loc[base.index, "segment"].replace(
 print("\nConcordance avec les segments de l'étape 5 (%) :",
       round((controle.to_numpy() == segments).mean() * 100, 2))
 
-# 3. Stabilité dans le temps : part et taux de défaut de chaque segment par mois
-perimetre = df[df["segment"] != HORS_PERIMETRE]
-print("\nPart de chaque segment par mois d'observation (%) :")
-print((pd.crosstab(perimetre["datdelhis"], perimetre["segment"], normalize="index") * 100)
-      .round(1).to_string())
-print("\nTaux de défaut de chaque segment par mois d'observation (%) :")
-print((perimetre.pivot_table(values=CIBLE, index="datdelhis", columns="segment", aggfunc="mean") * 100)
-      .round(2).to_string())
+def stabilite_temporelle(data, col="segment"):
+    """Part et taux de défaut des segments par mois, puis migrations d'un mois à l'autre."""
+    perimetre = data[data[col] != HORS_PERIMETRE]
+    print("\nPart de chaque segment par mois d'observation (%) :")
+    print((pd.crosstab(perimetre["datdelhis"], perimetre[col], normalize="index") * 100)
+          .round(1).to_string())
+    print("\nTaux de défaut de chaque segment par mois d'observation (%) :")
+    print((perimetre.pivot_table(values=CIBLE, index="datdelhis", columns=col, aggfunc="mean") * 100)
+          .round(2).to_string())
 
-# 4. Migrations : segment d'un gdt à son observation suivante
-suivi = df[["gdt", "datdelhis", "segment"]].sort_values(["gdt", "datdelhis"])
-suivi["segment_suivant"] = suivi.groupby("gdt")["segment"].shift(-1)
-suivi = suivi.dropna(subset=["segment_suivant"])
-print("\nMigrations entre segments d'une observation à la suivante (% en ligne) :")
-print((pd.crosstab(suivi["segment"], suivi["segment_suivant"], normalize="index") * 100)
-      .round(2).to_string())
-print("Part des observations qui changent de segment (%) :",
-      round((suivi["segment"] != suivi["segment_suivant"]).mean() * 100, 2))
+    # Migrations : segment d'un gdt à son observation suivante
+    suivi = data[["gdt", "datdelhis", col]].sort_values(["gdt", "datdelhis"])
+    suivi["suivant"] = suivi.groupby("gdt")[col].shift(-1)
+    suivi = suivi.dropna(subset=["suivant"])
+    print("\nMigrations entre segments d'une observation à la suivante (% en ligne) :")
+    print((pd.crosstab(suivi[col], suivi["suivant"], normalize="index") * 100)
+          .round(2).to_string())
+    print("Part des observations qui changent de segment (%) :",
+          round((suivi[col] != suivi["suivant"]).mean() * 100, 2))
+
+
+# 3-4. Stabilité dans le temps et migrations
+stabilite_temporelle(df)
 
 # 5. Une table par segment, pour la modélisation
 bases_segments = {seg: df[df["segment"] == seg] for seg in df["segment"].unique()
                   if seg != HORS_PERIMETRE}
 for seg, table in bases_segments.items():
     print(f"{seg} : {table.shape[0]} observations, {int(table[CIBLE].sum())} défauts")
+
+
+# =============================================================================
+# Étape 8 — Segmentation PP avec crédit / PP sans crédit / PM
+# =============================================================================
+# Règles, dans l'ordre (toutes les observations sont gardées, y compris
+# celles qui ont plus de 90 jours d'arriérés à date) :
+#   1. personne morale               -> « PM » ;
+#   2. personne physique avec crédit -> « PP avec crédit » ;
+#   3. personne physique sans crédit -> « PP sans crédit ».
+# PP / PM se lit dans type_PM_PP ; s'il est vide, on prend la catégorie
+# juridique INSEE (niveau I = 1 : entrepreneur individuel, donc PP).
+# Comme à l'étape 7, seules des variables brutes sont lues.
+
+
+def affecter_segment_pp_pm(data):
+    credit = pd.to_numeric(data["has_engagement"], errors="coerce").fillna(0) == 1
+    pp_type = nettoyer_code(data["type_PM_PP"]).str.upper().eq("PP")
+    pp_cj = nettoyer_code(data["CODETAJUR"]).str[:1].eq("1")
+    pp = pp_type.fillna(pp_cj).fillna(False).astype(bool)
+    segment = np.select([~pp, credit], ["PM", "PP avec crédit"], default="PP sans crédit")
+    return pd.Series(segment, index=data.index, name="segment_pp_pm")
+
+
+df["segment_pp_pm"] = affecter_segment_pp_pm(df)
+print("\n" + "=" * 79 + "\nÉTAPE 8 — Segmentation PP avec / sans crédit, PM\n" + "=" * 79)
+print("Observations sans type_PM_PP, classées par la catégorie juridique :",
+      int(nettoyer_code(df["type_PM_PP"]).isna().sum()))
+
+# 1. Taille et risque des segments
+print("\nEffectifs et taux de défaut par segment :")
+print(taux_defaut(df, "segment_pp_pm").to_string())
+
+# 2. Passage de la segmentation de l'étape 7 à celle-ci (effectifs)
+print("\nCroisement segmentation étape 7 x segmentation PP/PM :")
+print(pd.crosstab(df["segment"], df["segment_pp_pm"]).to_string())
+
+# 3. Logistiques par segment contre modèle initial (même méthode qu'à l'étape 6 ;
+#    la ligne « Ensemble » se compare à celle de la référence de l'étape 6)
+segments_pp_pm = df.loc[base.index, "segment_pp_pm"].to_numpy()
+comparer(segments_pp_pm, "PP avec crédit / PP sans crédit / PM")
+
+# 4. Stabilité dans le temps et migrations
+stabilite_temporelle(df, "segment_pp_pm")
+
+# 5. Une table par segment, pour la modélisation
+bases_segments_pp_pm = {seg: df[df["segment_pp_pm"] == seg] for seg in df["segment_pp_pm"].unique()}
+for seg, table in bases_segments_pp_pm.items():
+    print(f"{seg} : {table.shape[0]} observations, {int(table[CIBLE].sum())} défauts")
+
+
+# =============================================================================
+# Étape 9 — ACP sur les variables de segmentation, puis k-means
+# =============================================================================
+# Les variables sont mixtes (quantitatives, indicatrices, qualitatives) : on fait
+# une AFDM (analyse factorielle des données mixtes), c'est-à-dire une ACP où :
+#   - quantitatives et indicatrices sont centrées-réduites ;
+#   - chaque modalité d'une qualitative est codée (1{modalité} - p) / sqrt(p),
+#     p étant sa fréquence, pour qu'une qualitative à beaucoup de modalités
+#     (naf_section) ne domine pas les axes, ce qui est le cas du k-means de l'étape 4.
+# Le k-means tourne ensuite sur les premiers axes : les variables redondantes
+# (ex. engagement et has_engagement) ne comptent plus deux fois, et le bruit
+# des derniers axes est écarté. Même base, mêmes variables qu'à l'étape 4.
+# Sorties : valeurs propres, liaisons variables-axes et centres des clusters
+# (aucune coordonnée individuelle).
+
+PART_INERTIE_CIBLE = 0.80  # nombre d'axes : le premier qui atteint 80 % de l'inertie
+NB_AXES_RETENU = None      # None = règle ci-dessus
+K_ACP_RETENU = None        # None = k du meilleur Gini test
+
+print("\n" + "=" * 79 + "\nÉTAPE 9 — ACP (AFDM) puis k-means\n" + "=" * 79)
+
+# --- 9.1 Matrice de l'AFDM --------------------------------------------------------
+cols_cat = [c for c in X_clust.columns if c.startswith(tuple(v + "_" for v in VAR_CLUST_CAT))]
+cols_quanti = [c for c in X_clust.columns if c not in cols_cat]
+
+X_afdm = X_clust.copy()
+X_afdm[cols_quanti] = StandardScaler().fit_transform(X_afdm[cols_quanti])
+freq = X_afdm[cols_cat].mean()
+X_afdm[cols_cat] = (X_afdm[cols_cat] - freq) / np.sqrt(freq)
+
+# --- 9.2 ACP et choix du nombre d'axes ----------------------------------------------
+acp = PCA(random_state=SEED).fit(X_afdm)
+noms_axes = [f"F{i + 1}" for i in range(acp.n_components_)]
+valeurs_propres = pd.DataFrame({
+    "valeur_propre": acp.explained_variance_.round(3),
+    "inertie_%": (acp.explained_variance_ratio_ * 100).round(2),
+    "inertie_cumulee_%": (acp.explained_variance_ratio_.cumsum() * 100).round(2),
+}, index=noms_axes)
+print("\nValeurs propres (20 premiers axes) :")
+print(valeurs_propres.head(20).to_string())
+
+NB_AXES = NB_AXES_RETENU or max(2, int(np.argmax(
+    acp.explained_variance_ratio_.cumsum() >= PART_INERTIE_CIBLE)) + 1)
+print(f"\nAxes retenus : {NB_AXES} ({valeurs_propres['inertie_cumulee_%'].iloc[NB_AXES - 1]} % de l'inertie)")
+print("Axes de valeur propre > 1 (règle de Kaiser, pour information) :",
+      int((acp.explained_variance_ > 1).sum()))
+
+F = acp.transform(X_afdm)[:, :NB_AXES]
+
+# --- 9.3 Interprétation des axes ------------------------------------------------------
+# Quantitatives et indicatrices : corrélation avec l'axe (signée, donne le sens).
+# Qualitatives : η² de l'axe selon la variable (part de l'axe qu'elle explique).
+axes_montres = min(5, NB_AXES)
+correlations = pd.DataFrame(
+    {c: [np.corrcoef(X_afdm[c], F[:, j])[0, 1] for j in range(axes_montres)]
+     for c in cols_quanti if X_afdm[c].std() > 0},
+    index=noms_axes[:axes_montres]).T
+print(f"\nCorrélations des variables quantitatives et indicatrices avec les {axes_montres} premiers axes :")
+print(correlations.round(2).sort_values("F1", key=abs, ascending=False).to_string())
+
+eta2_axes = pd.DataFrame(
+    {v: [eta2(F[:, j], regrouper_rares(base[v])) for j in range(axes_montres)] for v in VAR_CLUST_CAT},
+    index=noms_axes[:axes_montres]).T
+print("\nη² des variables qualitatives sur les premiers axes :")
+print(eta2_axes.round(3).to_string())
+
+# Figures (agrégats uniquement) : éboulis et cercle des corrélations F1-F2
+fig, axs = plt.subplots(1, 2, figsize=(13, 5.5))
+n_ebl = min(20, acp.n_components_)
+axs[0].bar(range(1, n_ebl + 1), valeurs_propres["inertie_%"].iloc[:n_ebl])
+axs[0].plot(range(1, n_ebl + 1), valeurs_propres["inertie_cumulee_%"].iloc[:n_ebl], marker="o", color="black")
+axs[0].axvline(NB_AXES + 0.5, linestyle="--", color="grey")
+axs[0].set_xlabel("Axe")
+axs[0].set_ylabel("Inertie (%)")
+axs[0].set_title("Éboulis des valeurs propres (barres) et inertie cumulée")
+
+axs[1].add_patch(plt.Circle((0, 0), 1, fill=False, color="grey"))
+for var, (c1, c2) in correlations[["F1", "F2"]].iterrows():
+    axs[1].arrow(0, 0, c1, c2, head_width=0.02, length_includes_head=True, color="tab:blue")
+    axs[1].text(c1 * 1.07, c2 * 1.07, var, fontsize=8, ha="center", va="center")
+axs[1].set_xlim(-1.1, 1.1)
+axs[1].set_ylim(-1.1, 1.1)
+axs[1].set_aspect("equal")
+axs[1].axhline(0, color="grey", lw=0.5)
+axs[1].axvline(0, color="grey", lw=0.5)
+axs[1].set_xlabel(f"F1 ({valeurs_propres['inertie_%'].iloc[0]} %)")
+axs[1].set_ylabel(f"F2 ({valeurs_propres['inertie_%'].iloc[1]} %)")
+axs[1].set_title("Cercle des corrélations (variables quantitatives et indicatrices)")
+fig.tight_layout()
+fig.savefig(DOSSIER_FIGURES / "acp_eboulis_cercle.png", dpi=200, bbox_inches="tight")
+plt.show()
+
+# --- 9.4 K-means sur les axes retenus -------------------------------------------------
+resultats_acp_km, labels_acp_km, km_acp = [], {}, {}
+for k in NB_SEGMENTS:
+    km = KMeans(n_clusters=k, n_init=10, random_state=SEED).fit(F)
+    km_acp[k] = km
+    labels_acp_km[k] = km.labels_
+    resultats_acp_km.append({"methode": f"ACP ({NB_AXES} axes) + K-means", "nb_segments": k,
+                             "inertie": round(km.inertia_, 0),
+                             "taille_min_segment_%": round(np.bincount(km.labels_).min() / len(F) * 100, 2),
+                             "IV": iv_segments(km.labels_), "gini_test": gini_test(km.labels_)})
+resultats_acp_km = pd.DataFrame(resultats_acp_km)
+
+print("\nComparaison k-means sans / avec ACP (Gini test d'un score = taux du segment) :")
+print(pd.concat([resultats_km, resultats_acp_km], ignore_index=True)
+      .drop(columns="inertie").to_string(index=False))
+
+K_ACP = K_ACP_RETENU or int(resultats_acp_km.loc[resultats_acp_km["gini_test"].idxmax(), "nb_segments"])
+labels_acp = labels_acp_km[K_ACP]
+print(f"\nACP + k-means retenu : k = {K_ACP}")
+profil_segments(labels_acp, "ACP + K-means")
+print("\nACP + K-means — stabilité apprentissage / test :")
+print(stabilite_segments(labels_acp).to_string())
+
+# Centres des clusters sur les premiers axes
+d_acp = base.assign(cluster=labels_acp)
+centres_acp = pd.DataFrame(km_acp[K_ACP].cluster_centers_[:, :axes_montres],
+                           columns=noms_axes[:axes_montres])
+centres_acp["effectif"] = np.bincount(labels_acp)
+centres_acp["taux_defaut_%"] = (d_acp.groupby("cluster")[CIBLE].mean() * 100).round(2)
+print("\nCentres des clusters sur les premiers axes :")
+print(centres_acp.round(2).to_string())
+
+fig, ax = plt.subplots(figsize=(7, 6))
+ax.scatter(centres_acp["F1"], centres_acp["F2"],
+           s=2000 * centres_acp["effectif"] / centres_acp["effectif"].sum(),
+           c=centres_acp["taux_defaut_%"], cmap="Reds", edgecolors="black")
+for i, ligne in centres_acp.iterrows():
+    ax.annotate(f"Cluster {i}\n{ligne['taux_defaut_%']:.2f} % défaut", (ligne["F1"], ligne["F2"]),
+                textcoords="offset points", xytext=(0, 18), ha="center", fontsize=9)
+ax.axhline(0, color="grey", lw=0.5)
+ax.axvline(0, color="grey", lw=0.5)
+ax.set_xlabel("F1")
+ax.set_ylabel("F2")
+ax.set_title(f"Centres des {K_ACP} clusters dans le plan F1-F2 (taille = effectif)")
+fig.tight_layout()
+fig.savefig(DOSSIER_FIGURES / f"acp_kmeans_{K_ACP}_centres.png", dpi=200, bbox_inches="tight")
+plt.show()
+
+# --- 9.5 Lien avec les autres segmentations -------------------------------------------
+print("\nCroisement clusters ACP x segmentation PP/PM de l'étape 8 (% en ligne) :")
+print((pd.crosstab(labels_acp, segments_pp_pm, rownames=["cluster"], colnames=["segment"],
+                   normalize="index") * 100).round(1).to_string())
+print(f"\nCroisement clusters ACP x k-means sans ACP (k={K_KMEANS}), effectifs :")
+print(pd.crosstab(labels_acp, labels_km_par_k[K_KMEANS],
+                  rownames=["ACP + k-means"], colnames=["k-means"]).to_string())
+
+# Logistiques par cluster contre modèle initial (comparable aux étapes 6 et 8)
+comparer(np.char.add("Cluster ", labels_acp.astype(str)), f"ACP + k-means ({K_ACP} clusters)")
+
+
+# =============================================================================
+# Étape 10 — Variables disponibles avec et sans crédit
+# =============================================================================
+# Pour chaque variable de la table, dans chacun des deux groupes :
+#   - renseigne_% : part de valeurs non manquantes ;
+#   - non_nul_%   : part de valeurs non nulles (variables numériques), car une
+#                   variable de crédit peut être remplie de 0 chez les sans-crédit ;
+#   - nb_valeurs  : nombre de valeurs distinctes (1 = constante, inutilisable) ;
+#   - gini        : Gini univarié avec la cible dans le groupe (numériques).
+# Une variable est « utilisable » dans un groupe si elle est renseignée et non
+# nulle pour au moins SEUIL_DISPO % des observations et n'est pas constante.
+# Population : tout l'échantillon de développement (arriérés compris).
+
+SEUIL_DISPO = 5  # en %
+
+credit_tout = pd.to_numeric(df["has_engagement"], errors="coerce").fillna(0) == 1
+groupes_credit = {"avec": df[credit_tout], "sans": df[~credit_tout]}
+variables = [c for c in df.columns
+             if c not in CLES + [CIBLE, "segment", "segment_pp_pm", "has_engagement"]]
+
+
+def gini_univarie(data, col):
+    s = pd.to_numeric(data[col], errors="coerce").astype(float)
+    m = s.notna()
+    y_ = data.loc[m, CIBLE].astype(int)
+    if s[m].nunique() < 2 or y_.nunique() < 2:
+        return np.nan
+    return abs(2 * roc_auc_score(y_, s[m]) - 1)
+
+
+def disponibilite(data):
+    x = data[variables]
+    numeriques = x.select_dtypes("number").columns
+    t = pd.DataFrame({
+        "renseigne_%": x.notna().mean() * 100,
+        "non_nul_%": (x[numeriques].fillna(0) != 0).mean() * 100,
+        "nb_valeurs": x.nunique(),
+        "gini": pd.Series({c: gini_univarie(data, c) for c in numeriques}, dtype=float),
+    }).reindex(variables)
+    t["utilisable"] = ((t["renseigne_%"] >= SEUIL_DISPO)
+                       & (t["non_nul_%"].fillna(100) >= SEUIL_DISPO)
+                       & (t["nb_valeurs"] >= 2))
+    return t
+
+
+dispo = pd.concat({g: disponibilite(d) for g, d in groupes_credit.items()}, axis=1)
+dispo.columns = [f"{mesure}_{g}" for g, mesure in dispo.columns]
+dispo["ecart_renseigne"] = dispo["renseigne_%_avec"] - dispo["renseigne_%_sans"]
+dispo["ecart_non_nul"] = dispo["non_nul_%_avec"] - dispo["non_nul_%_sans"]
+
+print("\n" + "=" * 79 + "\nÉTAPE 10 — Variables disponibles avec / sans crédit\n" + "=" * 79)
+print("Observations :", {g: len(d) for g, d in groupes_credit.items()},
+      "| taux de défaut (%) :", {g: round(d[CIBLE].mean() * 100, 2) for g, d in groupes_credit.items()})
+
+categorie = np.select(
+    [dispo["utilisable_avec"] & dispo["utilisable_sans"],
+     dispo["utilisable_avec"], dispo["utilisable_sans"]],
+    ["dans les deux groupes", "seulement avec crédit", "seulement sans crédit"],
+    default="dans aucun groupe")
+dispo["categorie"] = categorie
+print("\nNombre de variables utilisables :")
+print(dispo["categorie"].value_counts().to_string())
+
+colonnes_aff = ["renseigne_%_avec", "renseigne_%_sans", "non_nul_%_avec", "non_nul_%_sans",
+                "nb_valeurs_avec", "nb_valeurs_sans", "gini_avec", "gini_sans"]
+for cat in ["seulement avec crédit", "seulement sans crédit"]:
+    print(f"\nVariables utilisables {cat} :")
+    print(dispo.loc[dispo["categorie"] == cat, colonnes_aff].round(2)
+          .sort_values("gini_avec" if "avec" in cat else "gini_sans", ascending=False).to_string())
+
+print(f"\nVariables disponibles dans les deux groupes, mais avec un écart de "
+      f"remplissage d'au moins 10 points :")
+communes = dispo[(dispo["categorie"] == "dans les deux groupes")
+                 & ((dispo["ecart_renseigne"].abs() >= 10) | (dispo["ecart_non_nul"].abs() >= 10))]
+print(communes[colonnes_aff].round(2).to_string())
+
+print("\nVariables disponibles dans les deux groupes : pouvoir discriminant dans chacun (trié par Gini sans crédit) :")
+print(dispo.loc[dispo["categorie"] == "dans les deux groupes", ["gini_avec", "gini_sans"]]
+      .dropna().round(3).sort_values("gini_sans", ascending=False).to_string())
