@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 
 CIBLE = "ddefaut_ndb"
@@ -12,6 +13,26 @@ GRAINE = 12345
 # colonnes qui ne sont jamais des variables explicatives
 A_EXCLURE = [ID, DATE, CIBLE, "type_PM_PP", "has_engagement", "code_marche_v2", "CODNAF2"]
 MIN_EFFECTIF = 30  # en dessous, un taux de défaut n'est pas affiché
+
+
+# fenêtres d'historique (défaut et arriérés) : 4 sur les 12 derniers mois, 8 sur 48 mois
+FENETRES_12M = ["Mm1_Mm3", "Mm4_Mm6", "Mm7_Mm9", "Mm10_Mm12"]
+FENETRES_48M = FENETRES_12M + ["Mm13_Mm18", "Mm19_Mm24", "Mm25_Mm36", "Mm37_Mm48"]
+SOLDES_TRIM = ["CRTAD_AG_SOLDE_T", "CRTAD_AG_SOLDE_T1", "CRTAD_AG_SOLDE_T2",
+               "CRTAD_AG_SOLDE_T3", "CRTAD_AG_SOLDE_T4"]
+NOUVELLES = ["retard_max_12m", "retard_max_48m", "nb_fenetres_retard", "incident_48m",
+             "tresorerie_en_mois_ca", "poids_debits", "ecart_activite", "volatilite_relative_solde",
+             "montant_par_ecriture", "couverture_decouvert", "part_jours_debiteurs"]
+# testées puis écartées à l'étape 6 : tendance_retard (doublon de retard_max_12m),
+# perte_tresorerie_en_mois_ca (aucun écart de risque hors manquants), part_ca_chez_lcl (CA jamais déclaré),
+# choc_activite (risque en U, remplacée par ecart_activite = |choc_activite - 1|)
+
+# sens attendu, fixé avant de voir les résultats : le risque augmente ou diminue avec la variable
+SENS_ATTENDU = {"retard_max_12m": "hausse", "retard_max_48m": "hausse", "nb_fenetres_retard": "hausse",
+                "incident_48m": "hausse", "tresorerie_en_mois_ca": "baisse", "poids_debits": "hausse",
+                "ecart_activite": "hausse", "volatilite_relative_solde": "hausse",
+                "montant_par_ecriture": "à vérifier", "couverture_decouvert": "baisse",
+                "part_jours_debiteurs": "hausse"}
 
 
 def charger_segment(chemin):
@@ -144,6 +165,8 @@ def qualite(X, y):
 
 def classes(x, n_classes=5):
     """Découpe une variable en classes : quantiles (numérique) ou modalités (texte)."""
+    if x.isna().all():  # variable vide : une seule classe
+        return pd.Series("manquant", index=x.index)
     numerique = pd.api.types.is_numeric_dtype(x)
     frequente = x.mode().iloc[0]  # valeur la plus fréquente (souvent 0)
     part = (x == frequente).mean()
@@ -189,6 +212,121 @@ def tableau_iv(X, y, n_classes=5):
         "nb_classes": {col: classes(X[col], n_classes).nunique() for col in X.columns},
     })
     return tab.sort_values("IV", ascending=False).round(3)
+
+
+def ratio(a, b):
+    """a / b, manquant quand le dénominateur est nul (ratio non calculable)."""
+    return a / b.where(b != 0)
+
+
+def creer_variables(data):
+    """Nouvelles variables (cours 2.4), calculées avec l'information connue à l'observation.
+
+    Historique (agrégats sur les fenêtres passées) :
+    - retard_max_12m / retard_max_48m : plus long arriéré (jours) sur 12 / 48 mois ;
+    - nb_fenetres_retard : nombre de fenêtres avec un arriéré sur 48 mois ;
+    - incident_48m : 1 si défaut ou arriéré sur 48 mois, ou interdit de chéquier à date.
+    Fonctionnement du compte (ratios et tendances) :
+    - tresorerie_en_mois_ca : solde moyen en mois de mouvement d'affaires (moyenne 12 mois) ;
+    - poids_debits : montants débiteurs (découvert) / montants créditeurs sur 12 mois ;
+    - ecart_activite : |mouvement d'affaires du mois / sa moyenne sur 12 mois - 1|
+      (0 = mois habituel ; le risque monte avec une chute comme avec un pic) ;
+    - volatilite_relative_solde : écart-type des 5 soldes trimestriels / leur moyenne (en valeur absolue) ;
+    - montant_par_ecriture : mouvement d'affaires sur 3 mois / nombre d'écritures sur 3 mois ;
+    - couverture_decouvert : (avoirs + solde positif) / découvert mensuel moyen ;
+    - part_jours_debiteurs : jours débiteurs / (jours débiteurs + créditeurs) sur 2 trimestres.
+    Un dénominateur nul donne un manquant, qui formera une classe à la discrétisation.
+    """
+    X = data.copy()
+    dfo_48 = X[["Dfo_max_" + w for w in FENETRES_48M]]
+    arr_12 = X[["NBJ_ARR_SS_max_" + w for w in FENETRES_12M]]
+    arr_48 = X[["NBJ_ARR_SS_max_" + w for w in FENETRES_48M]]
+
+    X["retard_max_12m"] = arr_12.max(axis=1)
+    X["retard_max_48m"] = arr_48.max(axis=1)
+    X["nb_fenetres_retard"] = (arr_48 > 0).sum(axis=1)
+
+    # interdit de chéquier : tout code autre que "0000" (manquant = pas d'information)
+    interdit = pd.Series(False, index=X.index)
+    for col in ["CODITDBDF_PRO", "CODITDBDF_PAR"]:
+        interdit |= X[col].notna() & (X[col] != "0000")
+    X["incident_48m"] = ((dfo_48.max(axis=1) > 0) | (X["retard_max_48m"] > 0) | interdit).astype(int)
+
+    mvt_12m = X["CRTOC_AG_MVTAFF_IND_0010"]  # mouvement d'affaires mensuel moyen sur 12 mois
+    decouvert = X["CRTOC_AG_LIGDEB_IND_0015"].abs()
+    X["tresorerie_en_mois_ca"] = ratio(X["solde_DAV_moyen"], mvt_12m)
+    X["poids_debits"] = ratio(decouvert, X["CRTOC_AG_LIGCRE_IND_0009"])
+    X["ecart_activite"] = (ratio(X["CRTOC_IND_0010"], mvt_12m) - 1).abs()
+    X["volatilite_relative_solde"] = ratio(X["SOLDE_VOLATILITE_5T"], X[SOLDES_TRIM].mean(axis=1).abs())
+    X["montant_par_ecriture"] = ratio(3 * X["CRTOC_AG_MVTAFF_2T_IND_0010"], X["CRTAD_AG_NBECR_A"])
+
+    reserve = X["ENCOURS_PAR"].fillna(0) + X["solde_DAV_moyen"].clip(lower=0)
+    X["couverture_decouvert"] = ratio(reserve, decouvert / 12)
+    jours_deb, jours_cre = X["CRTOC_AG_NBJDEB_2T_IND_0015"], X["CRTOC_AG_NBJCRE_2T_IND_0009"]
+    X["part_jours_debiteurs"] = ratio(jours_deb, jours_deb + jours_cre)
+    return X
+
+
+def gini_univarie(x, y):
+    """Gini (2 x AUC - 1) d'une variable seule, sur les valeurs renseignées.
+
+    Négatif : le risque baisse quand la variable augmente.
+    """
+    present = x.notna()
+    if y[present].nunique() < 2 or x[present].nunique() < 2:
+        return np.nan
+    return 2 * roc_auc_score(y[present], x[present]) - 1
+
+
+def apercu_variables(X, y, colonnes):
+    """Premier contrôle de nouvelles variables : renseignement, part non nulle, Gini, IV."""
+    tab = pd.DataFrame({
+        "pct_renseigne": [100 * X[c].notna().mean() for c in colonnes],
+        "pct_non_nul": [100 * (X[c].fillna(0) != 0).mean() for c in colonnes],
+        "nb_valeurs": [X[c].nunique() for c in colonnes],
+        "gini_univarie": [gini_univarie(X[c], y) for c in colonnes],
+        "IV": [iv(X[c], y) for c in colonnes],
+    }, index=colonnes)
+    return tab.round(3).sort_values("IV", ascending=False)
+
+
+# familles de variables (début du nom -> famille), utilisées pour l'analyse des redondances.
+# L'ordre compte : la première règle qui correspond l'emporte.
+FAMILLES = [
+    ("incidents", ["Dfo_max_", "NBJ_ARR_SS", "mois_depuis_DATE_DERNIER_DFO", "mois_depuis_DATE_PREMIER_ARR",
+                   "mois_depuis_DATE_SAIN", "anciennete_jour_sain", "CAUSE_SAIN", "CODITDBDF_",
+                   "retard_max_", "nb_fenetres_retard", "incident_48m", "TOTAL_LITIGES", "RATIO_LITIGES"]),
+    ("epargne", ["ENCOURS_PAR", "CRTAE_AG_SLDEPA", "MNTAUTCRT_AG_EPTE", "CRTAD_IND_0205", "CRTAV_IND_0165",
+                 "CRTAT_IND_0205", "TOTAL_TITRES", "TOTAL_EPS", "PART_EPARGNE", "RATIO_MOUV_AFF_SUR_EPARGNE",
+                 "RATIO_SOLDE_MOYEN_SUR_EPARGNE", "couverture_decouvert"]),
+    ("decouvert", ["solde_debiteur", "CRTAD_IND_0015", "CRTAD_AG_NBJDE", "CRTOC_IND_0301", "CRTOC_AG_NBJDEB",
+                   "CRTOC_AG_NBJCRE", "CRTOC_AG_LIGDEB", "NBJDE_RATIO", "RATIO_NBJDEB", "RATIO3_PRO",
+                   "poids_debits", "part_jours_debiteurs"]),
+    ("solde", ["solde_DAV_moyen", "solde_crediteur", "CRTOC_SLD_MOY", "CRTOC_IND_0164", "CRTAD_IND_0038",
+               "CRTAD_AG_SOLDE", "CRTOP_AG_IND_0038", "MINSOLDE_PAR", "SOLDE_", "tresorerie_en_mois_ca",
+               "volatilite_relative_solde"]),
+    ("activite", ["CRTOC_AG_LIGCRE", "CRTOC_IND_0010", "CRTOC_MOY_MVTAFF", "CRTOC_AG_MVTAFF", "CRTAD_AG_MVTAFF",
+                  "MVTAFF_", "CRTOC_TOK", "RATIO1_PRO", "CRTAD_IND_0042", "CRTAD_AG_NBECR", "NBECR_",
+                  "RATIO_ECR", "MNT_HA102", "ecart_activite", "montant_par_ecriture"]),
+    ("credit", ["NB_CCT", "TX_UTIL_CCT", "CRTAR_IND", "CRTPI_IND", "engagement", "nb_credit", "nb_PGE"]),
+    ("profil", ["ANCIENNETE_modif", "CODETAJUR", "naf_division", "nb_", "flag_"]),
+]
+
+
+def famille(nom):
+    """Famille d'une variable d'après le début de son nom ("autre" si aucune règle ne correspond)."""
+    for fam, debuts in FAMILLES:
+        if any(nom.startswith(d) for d in debuts):
+            return fam
+    return "autre"
+
+
+def tableau_candidats(X, y, n_classes=5):
+    """IV de toutes les variables candidates, avec leur famille et leur origine (brute / nouvelle)."""
+    tab = tableau_iv(X, y, n_classes)
+    tab["famille"] = [famille(v) for v in tab.index]
+    tab["origine"] = ["nouvelle" if v in NOUVELLES else "brute" for v in tab.index]
+    return tab
 
 
 def extremes(X):
