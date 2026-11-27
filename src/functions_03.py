@@ -37,8 +37,13 @@ SENS_ATTENDU = {"retard_max_12m": "hausse", "retard_max_48m": "hausse", "nb_fene
 
 
 def charger_segment(chemin):
-    """Lit la table pro et ne garde que les PP sans engagement."""
-    df = pd.read_sas(chemin, format="sas7bdat", encoding="latin-1")
+    """Lit la table pro (.sas7bdat, éventuellement compressée en .gz) et ne garde que les PP sans engagement."""
+    if str(chemin).endswith(".gz"):
+        import gzip
+        with gzip.open(chemin, "rb") as fichier:
+            df = pd.read_sas(fichier, format="sas7bdat", encoding="latin-1")
+    else:
+        df = pd.read_sas(chemin, format="sas7bdat", encoding="latin-1")
     pp = df["type_PM_PP"].str.strip() == "PP"
     sans_engagement = df["has_engagement"] == 0
     return df[pp & sans_engagement].reset_index(drop=True)
@@ -1185,27 +1190,22 @@ def wilson(d, n, alpha=0.05):
     return proportion_confint(d, n, alpha=alpha, method="wilson")
 
 
-def calibrer(chr_, y, mois, moc_b=0.20, moc_c=0.10):
-    """Table CHR -> PD calibrée (LRA) -> MOC -> PD réglementaire, en %.
+def calibrer(chr_, y, mois):
+    """Table CHR -> PD calibrée (LRA), en %.
 
     - PD LRA = moyenne des taux de défaut mensuels de la CHR (chaque mois pèse autant, cours 8.4) ;
-    - IC de Wilson à 95 % sur l'ensemble des observations de la CHR ;
-    - MOC A (statistique) = borne haute de Wilson - PD LRA ;
-    - MOC B (limites connues) = moc_b x PD LRA ; MOC C (incertitudes futures) = moc_c x PD LRA ;
-    - PD réglementaire = PD LRA + MOC A + MOC B + MOC C (somme, pratique conservatrice, cours 8.7.2).
+    - IC de Wilson à 95 % du taux de défaut, sur l'ensemble des observations de la CHR
+      (incertitude statistique de l'estimation).
     """
     taux_mois = y.groupby([chr_, mois]).mean().unstack()
     lignes = []
     for k in sorted(chr_.unique()):
         n, d = int((chr_ == k).sum()), int(y[chr_ == k].sum())
-        lra = taux_mois.loc[k].dropna().mean()
         bas, haut = wilson(d, n)
-        a, b, c = max(0.0, haut - lra), moc_b * lra, moc_c * lra
-        lignes.append({"CHR": k, "effectif": n, "defauts": d, "taux_global": d / n, "PD_LRA": lra,
-                       "wilson_bas": bas, "wilson_haut": haut, "MOC_A": a, "MOC_B": b, "MOC_C": c,
-                       "PD_reg": lra + a + b + c})
+        lignes.append({"CHR": k, "effectif": n, "defauts": d, "taux_global": d / n,
+                       "PD_LRA": taux_mois.loc[k].dropna().mean(), "wilson_bas": bas, "wilson_haut": haut})
     t = pd.DataFrame(lignes).set_index("CHR")
-    cols = [c for c in t.columns if c not in ("effectif", "defauts")]
+    cols = ["taux_global", "PD_LRA", "wilson_bas", "wilson_haut"]
     t[cols] = 100 * t[cols]
     return t.round(3)
 
@@ -1231,3 +1231,392 @@ def verifier_calibrage(chr_, y, table):
     t = pd.DataFrame(lignes).set_index("CHR").round(3)
     brier = float(((pd_k - y) ** 2).mean())
     return t, round(brier, 5)
+
+
+# ---------------------------------------------------------------------------
+# Étape 15 : évaluation finale sur le test
+# ---------------------------------------------------------------------------
+def gini_ic(y, s):
+    """Gini et IC 95 % (erreur type de l'AUC de Hanley et McNeil, 1982) ; s = score de risque."""
+    a = roc_auc_score(y, s)
+    n1, n0 = int(y.sum()), int((1 - y).sum())
+    q1, q2 = a / (2 - a), 2 * a ** 2 / (1 + a)
+    se = np.sqrt((a * (1 - a) + (n1 - 1) * (q1 - a ** 2) + (n0 - 1) * (q2 - a ** 2)) / (n1 * n0))
+    return 2 * a - 1, 2 * (a - Z_95 * se) - 1, 2 * (a + Z_95 * se) - 1
+
+
+def metriques(y, scores):
+    """Discrimination de plusieurs scores de risque (plus haut = plus risqué), sans métrique à seuil.
+
+    Gini et IC 95 %, AUC, KS, lift du premier décile (10 % les plus risqués), AUC-PR rapportée au
+    taux de défaut (1 = pas mieux que le hasard).
+    """
+    from sklearn.metrics import roc_curve, average_precision_score
+    lignes = {}
+    for nom, s in scores.items():
+        g, bas, haut = gini_ic(y, s)
+        fpr, tpr, _ = roc_curve(y, s)
+        seuil = s.rank(pct=True, method="first") > 0.9
+        lignes[nom] = {"gini": g, "gini_bas": bas, "gini_haut": haut, "auc": (g + 1) / 2,
+                       "KS": np.max(tpr - fpr), "lift_decile_1": y[seuil].mean() / y.mean(),
+                       "auc_pr_sur_taux": average_precision_score(y, s) / y.mean()}
+    return pd.DataFrame(lignes).T.round(4)
+
+
+def delong(y, s1, s2):
+    """Test de DeLong d'égalité de deux AUC corrélées (mêmes clients) ; renvoie (écart de Gini, p-valeur)."""
+    from scipy.stats import norm
+    y = np.asarray(y)
+    pos, neg = y == 1, y == 0
+
+    def composantes(s):
+        s = np.asarray(s, dtype=float)
+        sp, sn = s[pos], s[neg]
+        # V10 : pour chaque défaut, part des non-défauts classés en dessous ; V01 : l'inverse
+        rang_n = np.sort(sn)
+        v10 = (np.searchsorted(rang_n, sp, "left") + np.searchsorted(rang_n, sp, "right")) / (2 * len(sn))
+        rang_p = np.sort(sp)
+        v01 = 1 - (np.searchsorted(rang_p, sn, "left") + np.searchsorted(rang_p, sn, "right")) / (2 * len(sp))
+        return v10.mean(), v10, v01
+
+    a1, v10_1, v01_1 = composantes(s1)
+    a2, v10_2, v01_2 = composantes(s2)
+    s10 = np.cov(np.vstack([v10_1, v10_2]))
+    s01 = np.cov(np.vstack([v01_1, v01_2]))
+    var = (s10[0, 0] + s10[1, 1] - 2 * s10[0, 1]) / pos.sum() + (s01[0, 0] + s01[1, 1] - 2 * s01[0, 1]) / neg.sum()
+    z = (a1 - a2) / np.sqrt(var)
+    return round(2 * (a1 - a2), 4), float(2 * norm.sf(abs(z)))
+
+
+def calibrage_test(chr_, y, table):
+    """Contrôles du calibrage sur un échantillon indépendant (cours 8.6), PD constante par CHR.
+
+    - Brier et décomposition de Murphy : Brier = fiabilité - résolution + incertitude
+      (fiabilité proche de 0 = PD justes ; résolution = capacité à séparer les risques) ;
+    - Hosmer-Lemeshow sur les CHR (échantillon externe : G degrés de liberté).
+    """
+    from scipy.stats import chi2
+    pd_k = table["PD_LRA"] / 100
+    p = chr_.map(pd_k)
+    obar = y.mean()
+    fiab = res = hl = 0.0
+    for k in table.index:
+        dans = chr_ == k
+        n = dans.sum()
+        if n == 0:
+            continue
+        o = y[dans].mean()
+        fiab += n / len(y) * (pd_k[k] - o) ** 2
+        res += n / len(y) * (o - obar) ** 2
+        hl += (y[dans].sum() - n * pd_k[k]) ** 2 / (n * pd_k[k] * (1 - pd_k[k]))
+    return pd.Series({"brier": ((p - y) ** 2).mean(), "fiabilite": fiab, "resolution": res,
+                      "incertitude": obar * (1 - obar), "brier_pd_constante": obar * (1 - obar),
+                      "HL": hl, "HL_p_valeur": chi2.sf(hl, len(table)),
+                      "defauts_attendus": float(p.sum()), "defauts_observes": int(y.sum())}).round(6)
+
+
+
+# ---------------------------------------------------------------------------
+# Échantillon hors période (OOT) : même chaîne, rien n'est réappris
+# ---------------------------------------------------------------------------
+def preparer_oot(brut):
+    """Applique à l'OOT chargé (charger_segment) exactement la préparation du développement, sans rien réapprendre."""
+    oot = preparer_variables(brut)
+    oot = creer_variables(oot)
+    oot["statut_interdit"] = statut_interdit(oot)
+    oot["naf_section"] = section_naf(oot["naf_division"])
+    return oot
+
+
+def controle_oot(oot, reference, colonnes):
+    """Compare l'OOT à un échantillon de référence (par exemple le test) : colonnes absentes et
+    écart de taux de valeurs manquantes (en points), pour repérer un changement de définition."""
+    absentes = [c for c in colonnes if c not in oot.columns]
+    communes = [c for c in colonnes if c in oot.columns]
+    manq = pd.DataFrame({"manquants_ref_%": 100 * reference[communes].isna().mean(),
+                         "manquants_oot_%": 100 * oot[communes].isna().mean()})
+    manq["ecart_pts"] = manq["manquants_oot_%"] - manq["manquants_ref_%"]
+    return absentes, manq.round(1).sort_values("ecart_pts", key=abs, ascending=False)
+
+
+# ---------------------------------------------------------------------------
+# Graphiques du rapport (matplotlib)
+# ---------------------------------------------------------------------------
+# palette catégorielle validée (ordre fixe, jamais recyclé) et encres de texte
+COULEURS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+GRIS = "#666666"
+GRIS_CLAIR = "#d9d9d9"
+COULEURS_ECHANTILLONS = {"train": COULEURS[0], "valid": COULEURS[1], "test": COULEURS[2],
+                         "test complet": COULEURS[2], "seuls clients du test": COULEURS[4],
+                         "OOT": COULEURS[6], "train + valid": COULEURS[0]}
+
+
+def _axes(ax, titre=None, xlabel=None, ylabel=None):
+    """Style commun : grille horizontale discrète, axes du haut et de droite masqués."""
+    if titre:
+        ax.set_title(titre, loc="left", fontsize=11, color="#191919")
+    if xlabel:
+        ax.set_xlabel(xlabel, color=GRIS)
+    if ylabel:
+        ax.set_ylabel(ylabel, color=GRIS)
+    ax.grid(axis="y", color=GRIS_CLAIR, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for cote in ("top", "right"):
+        ax.spines[cote].set_visible(False)
+    for cote in ("left", "bottom"):
+        ax.spines[cote].set_color(GRIS)
+    ax.tick_params(colors=GRIS, labelsize=9)
+
+
+def _log_lisible(ax, axe="both"):
+    """Graduations lisibles (0.5, 1, 2, 5…) sur un axe en échelle log, au lieu de puissances de 10."""
+    from matplotlib.ticker import FuncFormatter, LogLocator
+    fmt = FuncFormatter(lambda v, _: f"{v:g}")
+    for a in ([ax.xaxis, ax.yaxis] if axe == "both" else [ax.xaxis] if axe == "x" else [ax.yaxis]):
+        a.set_major_locator(LogLocator(base=10, subs=(1, 2, 5)))
+        a.set_major_formatter(fmt)
+        a.set_minor_formatter(FuncFormatter(lambda v, _: ""))
+
+
+def _figure(nrows=1, ncols=1, largeur=10, hauteur=4, **kw):
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(nrows, ncols, figsize=(largeur, hauteur), **kw)
+    return fig, axes
+
+
+def _fin(fig, enregistrer=None):
+    import matplotlib.pyplot as plt
+    fig.tight_layout()
+    if enregistrer:
+        fig.savefig(enregistrer, dpi=200, bbox_inches="tight")
+    plt.show()
+
+
+def plot_mois(echantillons, enregistrer=None):
+    """Effectifs et taux de défaut par mois pour chaque échantillon (deux panneaux, un seul axe chacun).
+
+    `echantillons` : {nom: DataFrame avec DATE et CIBLE}.
+    """
+    fig, (a1, a2) = _figure(1, 2, largeur=11, hauteur=3.8)
+    mois = sorted(set().union(*[set(d[DATE].dropna().unique()) for d in echantillons.values()]))
+    pos = {m: i for i, m in enumerate(mois)}
+    largeur = 0.8 / len(echantillons)
+    for j, (nom, d) in enumerate(echantillons.items()):
+        g = d.groupby(DATE)[CIBLE].agg(["size", "mean"])
+        x = np.array([pos[m] for m in g.index])
+        c = COULEURS_ECHANTILLONS.get(nom, COULEURS[j])
+        a1.bar(x + (j - (len(echantillons) - 1) / 2) * largeur, g["size"], width=largeur * 0.92, color=c, label=nom)
+        a2.plot(x, 100 * g["mean"], "o-", color=c, linewidth=2, markersize=6, label=nom)
+    for a in (a1, a2):
+        a.set_xticks(range(len(mois)), [str(int(m)) for m in mois])
+    _axes(a1, "Effectif par mois", ylabel="lignes")
+    _axes(a2, "Taux de défaut par mois", ylabel="taux de défaut (%)")
+    a2.set_ylim(bottom=0)
+    a1.legend(frameon=False, fontsize=9)
+    _fin(fig, enregistrer)
+
+
+def plot_iv(synthese, variables, enregistrer=None):
+    """IV après discrétisation des variables retenues : barres = train, points = validation, couleur = famille."""
+    t = synthese.loc[variables, ["IV_train", "IV_valid"]].copy()
+    t["famille"] = [famille(v) if v != "statut_interdit" else "incidents" for v in t.index]
+    t = t.sort_values("IV_train")
+    familles = sorted(t["famille"].unique())
+    coul = {fam: COULEURS[i % len(COULEURS)] for i, fam in enumerate(familles)}
+    fig, ax = _figure(largeur=9, hauteur=0.28 * len(t) + 1.2)
+    y = np.arange(len(t))
+    ax.barh(y, t["IV_train"], color=[coul[f_] for f_ in t["famille"]], height=0.7)
+    ax.plot(t["IV_valid"], y, "o", color="#191919", markersize=4, label="IV validation")
+    for s, lib in [(0.1, "moyen"), (0.3, "fort"), (0.5, "suspect")]:
+        ax.axvline(s, color=GRIS, linestyle="--", linewidth=0.8)
+        ax.text(s, len(t) - 0.3, f" {lib} ({s})", color=GRIS, fontsize=8, va="bottom")
+    ax.set_yticks(y, t.index, fontsize=8)
+    _axes(ax, "IV après discrétisation (barres : train ; points : validation)", xlabel="IV")
+    ax.grid(axis="x", color=GRIS_CLAIR, linewidth=0.6); ax.grid(axis="y", visible=False)
+    from matplotlib.patches import Patch
+    ax.legend(handles=[Patch(color=coul[f_], label=f_) for f_ in familles] +
+              [ax.lines[0]], frameon=False, fontsize=8, loc="lower right")
+    _fin(fig, enregistrer)
+
+
+def plot_classes_variables(variables, regles, echantillons, ncols=3, enregistrer=None):
+    """Pour chaque variable : taux de défaut par classe, une ligne par échantillon (stabilité, cours ch. 4).
+
+    `echantillons` : {nom: (X, y)}. Classes numérotées de 1 (la moins risquée) à N.
+    """
+    nrows = int(np.ceil(len(variables) / ncols))
+    fig, axes = _figure(nrows, ncols, largeur=4 * ncols, hauteur=3.2 * nrows, squeeze=False)
+    for ax, v in zip(axes.flat, variables):
+        libs = libelles_ordonnes(regles[v])
+        for j, (nom, (X, y)) in enumerate(echantillons.items()):
+            c = appliquer_classes(X[v], regles[v])
+            taux = 100 * y.groupby(c).mean().reindex(libs)
+            ax.plot(range(1, len(libs) + 1), taux.values, "o-", linewidth=2, markersize=6,
+                    color=COULEURS_ECHANTILLONS.get(nom, COULEURS[j]), label=nom)
+        ax.set_xticks(range(1, len(libs) + 1))
+        _axes(ax, v, xlabel="classe (1 = moins risquée)", ylabel="taux de défaut (%)")
+        ax.set_ylim(bottom=0)
+    for ax in list(axes.flat)[len(variables):]:
+        ax.axis("off")
+    axes.flat[0].legend(frameon=False, fontsize=8)
+    _fin(fig, enregistrer)
+
+
+def plot_gain_gini(historique, enregistrer=None):
+    """Gini train et validation après chaque entrée de variable (sélection pas à pas)."""
+    h = historique[historique["decision"] == "entrée"]
+    fig, ax = _figure(largeur=9, hauteur=4)
+    x = np.arange(1, len(h) + 1)
+    ax.plot(x, h["gini_train"], "o-", color=COULEURS[0], linewidth=2, markersize=7, label="train")
+    ax.plot(x, h["gini_valid"], "o-", color=COULEURS[1], linewidth=2, markersize=7, label="validation")
+    ax.set_xticks(x, [f"+ {v}" for v in h.index], rotation=25, ha="right", fontsize=8)
+    _axes(ax, "Gini du modèle à chaque entrée de variable", ylabel="Gini")
+    ax.legend(frameon=False, fontsize=9)
+    _fin(fig, enregistrer)
+
+
+def plot_odds_ratios(modele, enregistrer=None):
+    """Odds ratios et IC 95 % de chaque classe (référence : classe 1 de chaque variable), échelle log."""
+    t = table_coefficients(modele).drop(index="const").iloc[::-1]
+    fig, ax = _figure(largeur=9, hauteur=0.32 * len(t) + 1.2)
+    y = np.arange(len(t))
+    variables = [i.split("=")[0] for i in t.index]
+    ordre = list(dict.fromkeys(variables[::-1]))
+    coul = [COULEURS[ordre.index(v) % len(COULEURS)] for v in variables]
+    ax.hlines(y, t["OR_bas"], t["OR_haut"], color=coul, linewidth=2)
+    ax.scatter(t["OR"], y, color=coul, s=40, zorder=3, edgecolor="white", linewidth=1)
+    ax.axvline(1, color=GRIS, linestyle="--", linewidth=0.8)
+    ax.set_xscale("log")
+    _log_lisible(ax, "x")
+    ax.set_yticks(y, t.index, fontsize=8)
+    _axes(ax, "Odds ratios du modèle et IC 95 % (référence : classe 1)", xlabel="odds ratio (échelle log)")
+    ax.grid(axis="x", color=GRIS_CLAIR, linewidth=0.6); ax.grid(axis="y", visible=False)
+    _fin(fig, enregistrer)
+
+
+def plot_contributions(contributions, enregistrer=None):
+    """Poids des variables dans la grille : CTR (part de l'échelle) et q (part de la dispersion réelle)."""
+    t = contributions.sort_values("CTR")
+    fig, ax = _figure(largeur=8, hauteur=0.5 * len(t) + 1.2)
+    y = np.arange(len(t))
+    ax.barh(y + 0.2, t["CTR"], height=0.38, color=COULEURS[0], label="CTR (échelle)")
+    ax.barh(y - 0.2, t["q_%"], height=0.38, color=COULEURS[1], label="q (dispersion réelle)")
+    ax.set_yticks(y, t.index, fontsize=9)
+    _axes(ax, "Poids des variables dans la grille de score (%)", xlabel="%")
+    ax.grid(axis="x", color=GRIS_CLAIR, linewidth=0.6); ax.grid(axis="y", visible=False)
+    ax.legend(frameon=False, fontsize=9, loc="lower right")
+    _fin(fig, enregistrer)
+
+
+def plot_shap(importance, enregistrer=None):
+    """Importance SHAP de XGBoost (moyenne des |SHAP|) avec le sens de l'effet en libellé."""
+    t = importance.iloc[::-1]
+    fig, ax = _figure(largeur=9, hauteur=0.35 * len(t) + 1.2)
+    y = np.arange(len(t))
+    ax.barh(y, t["moy_abs_shap"], color=COULEURS[0], height=0.7)
+    for yi, (v, s) in zip(y, zip(t["moy_abs_shap"], t["sens"])):
+        ax.text(v, yi, f"  {s}", va="center", fontsize=7, color=GRIS)
+    ax.set_yticks(y, t.index, fontsize=8)
+    ax.set_xlim(0, t["moy_abs_shap"].max() * 1.6)
+    _axes(ax, "XGBoost : importance SHAP (validation)", xlabel="moyenne des |SHAP| (logit)")
+    ax.grid(axis="x", color=GRIS_CLAIR, linewidth=0.6); ax.grid(axis="y", visible=False)
+    _fin(fig, enregistrer)
+
+
+def plot_score_bornes(score, y, bornes, enregistrer=None):
+    """Distribution du score (effectifs) et taux de défaut par tranche de 25 points, avec les bornes des CHR."""
+    fig, (a1, a2) = _figure(2, 1, largeur=10, hauteur=6, sharex=True)
+    a1.hist(score, bins=np.arange(0, 1001, 10), color=COULEURS[0])
+    tranches = (score // 25) * 25 + 12.5
+    g = y.groupby(tranches).agg(["size", "mean"])
+    g = g[g["size"] >= MIN_EFFECTIF]
+    a2.plot(g.index, 100 * g["mean"], "o-", color=COULEURS[1], linewidth=2, markersize=5)
+    for a in (a1, a2):
+        for b in bornes:
+            a.axvline(b, color="#191919", linestyle="--", linewidth=1)
+    hautes = sorted(bornes, reverse=True)
+    milieux = [(1000 + hautes[0]) / 2] + [(hautes[i] + hautes[i + 1]) / 2 for i in range(len(hautes) - 1)] + [hautes[-1] / 2]
+    a1.set_ylim(0, a1.get_ylim()[1] * 1.12)
+    for k, m in enumerate(milieux, start=1):
+        a1.text(m, a1.get_ylim()[1] * 0.95, f"CHR {k}", ha="center", fontsize=9, color="#191919")
+    _axes(a1, "Distribution du score et bornes des CHR", ylabel="clients")
+    _axes(a2, "Taux de défaut par tranche de 25 points (tranches d'au moins 30 clients)",
+          xlabel="score (1000 = le moins risqué)", ylabel="taux de défaut (%)")
+    _fin(fig, enregistrer)
+
+
+def plot_roc(panneaux, enregistrer=None):
+    """Courbes ROC : un panneau par échantillon. `panneaux` : {titre: (y, {modèle: score de risque})}."""
+    from sklearn.metrics import roc_curve
+    fig, axes = _figure(1, len(panneaux), largeur=5 * len(panneaux), hauteur=4.6, squeeze=False)
+    for ax, (titre, (y, scores)) in zip(axes.flat, panneaux.items()):
+        for j, (nom, s) in enumerate(scores.items()):
+            fpr, tpr, _ = roc_curve(y, s)
+            ax.plot(fpr, tpr, color=COULEURS[j], linewidth=2, label=f"{nom} (Gini {2 * roc_auc_score(y, s) - 1:.3f})")
+        ax.plot([0, 1], [0, 1], color=GRIS, linestyle="--", linewidth=0.8)
+        ax.set_aspect("equal")
+        _axes(ax, titre, xlabel="taux de faux positifs", ylabel="taux de vrais positifs")
+        ax.legend(frameon=False, fontsize=8, loc="lower right")
+    _fin(fig, enregistrer)
+
+
+def plot_gini_ic(donnees, enregistrer=None):
+    """Gini et IC 95 % de chaque modèle sur chaque échantillon. `donnees` : {échantillon: (y, {modèle: score})}."""
+    noms_ech = list(donnees)
+    modeles = list(next(iter(donnees.values()))[1])
+    fig, ax = _figure(largeur=10, hauteur=4.2)
+    largeur = 0.8 / len(modeles)
+    for j, mod in enumerate(modeles):
+        g, bas, haut = zip(*[gini_ic(donnees[e][0], donnees[e][1][mod]) for e in noms_ech])
+        x = np.arange(len(noms_ech)) + (j - (len(modeles) - 1) / 2) * largeur
+        ax.errorbar(x, g, yerr=[np.array(g) - np.array(bas), np.array(haut) - np.array(g)], fmt="o",
+                    color=COULEURS[j], markersize=7, linewidth=2, capsize=3, label=mod)
+    ax.set_xticks(range(len(noms_ech)), noms_ech)
+    ax.axhline(0.6, color=GRIS, linestyle=":", linewidth=0.8)
+    ax.text(-0.45, 0.6, "repère « fort » (0,6)", color=GRIS, fontsize=8, ha="left", va="bottom")
+    _axes(ax, "Gini et IC 95 % (Hanley-McNeil) par échantillon", ylabel="Gini")
+    ax.legend(frameon=False, fontsize=9)
+    _fin(fig, enregistrer)
+
+
+def plot_chr(donnees, enregistrer=None):
+    """Taux de défaut de chaque CHR, une ligne par échantillon (échelle log). `donnees` : {nom: (chr, y)}."""
+    fig, ax = _figure(largeur=8, hauteur=4.2)
+    for j, (nom, (c, y)) in enumerate(donnees.items()):
+        taux = 100 * y.groupby(c).mean()
+        ax.plot(taux.index, taux.values, "o-", linewidth=2, markersize=7,
+                color=COULEURS_ECHANTILLONS.get(nom, COULEURS[j]), label=nom)
+    ax.set_yscale("log")
+    _log_lisible(ax, "y")
+    ax.set_xticks(sorted(next(iter(donnees.values()))[0].unique()))
+    _axes(ax, "Taux de défaut par CHR et par échantillon", xlabel="CHR (1 = la moins risquée)",
+          ylabel="taux de défaut (%, échelle log)")
+    ax.legend(frameon=False, fontsize=9)
+    _fin(fig, enregistrer)
+
+
+def plot_calibration(panneaux, table, enregistrer=None):
+    """Diagramme de calibration par CHR : PD LRA (x) contre taux observé (y) et IC de Wilson, échelle log.
+
+    `panneaux` : {titre: (chr, y)} ; `table` : sortie de calibrer (colonne PD_LRA en %).
+    """
+    fig, axes = _figure(1, len(panneaux), largeur=5 * len(panneaux), hauteur=4.6, squeeze=False)
+    pd_k = table["PD_LRA"]
+    for ax, (titre, (c, y)) in zip(axes.flat, panneaux.items()):
+        for j, k in enumerate(table.index):
+            dans = c == k
+            n, d = int(dans.sum()), int(y[dans].sum())
+            if n == 0:
+                continue
+            bas, haut = wilson(d, n)
+            o = 100 * d / n
+            ax.errorbar(pd_k[k], o, yerr=[[o - 100 * bas], [100 * haut - o]], fmt="o", color=COULEURS[0],
+                        markersize=8, linewidth=2, capsize=3)
+            ax.annotate(f"CHR {k}", (pd_k[k], o), textcoords="offset points", xytext=(6, -10), fontsize=8, color=GRIS)
+        lim = [pd_k.min() / 2, pd_k.max() * 2]
+        ax.plot(lim, lim, color=GRIS, linestyle="--", linewidth=0.8)
+        ax.set_xscale("log"); ax.set_yscale("log")
+        _log_lisible(ax)
+        ax.set_xlim(lim); ax.set_ylim(lim)
+        _axes(ax, titre, xlabel="PD LRA (%)", ylabel="taux de défaut observé (%)")
+    _fin(fig, enregistrer)
