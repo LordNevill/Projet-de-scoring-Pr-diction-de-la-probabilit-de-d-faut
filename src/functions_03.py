@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 
@@ -407,6 +408,121 @@ def tri_redondances(X, ivs, seuil=0.7, prioritaires=(), ecartees=None):
     tab = pd.DataFrame(lignes, columns=["variable", "famille", "IV", "decision", "motif"]).set_index("variable")
     tab["_ordre"] = (tab["decision"] == "écartée").astype(int)  # gardées d'abord
     return tab.sort_values(["famille", "_ordre", "IV"], ascending=[True, True, False]).drop(columns="_ordre")
+
+
+def paires_entre_familles(X, ivs, seuil=0.7):
+    """Paires de variables numériques de familles différentes avec |rho de Spearman| >= seuil.
+
+    Complète paires_correlees (même famille) : le tri par famille ne compare jamais deux
+    variables de familles différentes. Dans chaque paire, var_1 est la plus forte en IV.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    cols = [v for v in ivs.index if pd.api.types.is_numeric_dtype(X[v])]
+    rho = X[cols].corr(method="spearman", min_periods=MIN_EFFECTIF)
+    lignes = []
+    for i, a in enumerate(cols):
+        for b in cols[i + 1:]:
+            r = rho.loc[a, b]
+            if ivs.loc[a, "famille"] != ivs.loc[b, "famille"] and abs(r) >= seuil:
+                v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+                lignes.append({"var_1": v1, "famille_1": ivs.loc[v1, "famille"], "IV_1": ivs.loc[v1, "IV"],
+                               "var_2": v2, "famille_2": ivs.loc[v2, "famille"], "IV_2": ivs.loc[v2, "IV"],
+                               "rho": round(r, 3)})
+    tab = pd.DataFrame(lignes, columns=["var_1", "famille_1", "IV_1", "var_2", "famille_2", "IV_2", "rho"])
+    return tab.sort_values("rho", key=abs, ascending=False).reset_index(drop=True)
+
+
+def multicolinearite(X):
+    """VIF et indice de conditionnement des variables numériques, calculés sur les rangs.
+
+    Chaque variable est remplacée par ses rangs (cohérent avec Spearman) et ses manquants par
+    le rang médian, pour que tous les clients comptent : la matrice des corrélations obtenue
+    est alors une vraie matrice de corrélation. Limite : remplacer les manquants par la
+    médiane affaiblit les liens des variables souvent manquantes (le fait d'être manquant
+    sera traité comme une classe à la discrétisation).
+    - VIF_j = j-ème terme diagonal de l'inverse de la matrice des corrélations = 1 / (1 - R²_j) ;
+    - kappa = racine(plus grande valeur propre / plus petite) ;
+    - direction : poids des variables sur le vecteur propre de la plus petite valeur propre,
+      c'est-à-dire la combinaison de variables presque constante (le groupe colinéaire).
+    Renvoie (tableau VIF, kappa, direction).
+    """
+    num = X.select_dtypes(include="number")
+    rangs = num.rank()
+    rangs = rangs.fillna(rangs.median())
+    R = rangs.corr().to_numpy()
+    valeurs, vecteurs = np.linalg.eigh(R)  # valeurs propres croissantes
+    vif = pd.DataFrame({"VIF": np.diag(np.linalg.pinv(R)),
+                        "pct_renseigne": 100 * num.notna().mean()}, index=num.columns)
+    kappa = np.sqrt(valeurs.max() / valeurs.min())
+    direction = pd.Series(vecteurs[:, 0], index=num.columns)
+    direction = direction[direction.abs().sort_values(ascending=False).index]
+    return vif.sort_values("VIF", ascending=False).round(2), round(kappa, 1), direction.round(3)
+
+
+def statut_interdit(data):
+    """Regroupe les deux indicateurs d'interdit bancaire (8.5) en une variable à 3 modalités.
+
+    CODITDBDF_PRO est toujours renseigné et repère tous les interdits ; CODITDBDF_PAR est
+    identique quand il est renseigné, mais manquant pour les clients sans compte perso, ce qui
+    est en soi un signal. Modalités : "interdit" (PRO différent de "0000"), "sans compte perso"
+    (non interdit, PAR manquant), "avec compte perso" (non interdit, PAR renseigné).
+    """
+    interdit = data["CODITDBDF_PRO"].notna() & (data["CODITDBDF_PRO"] != "0000")
+    statut = pd.Series("avec compte perso", index=data.index)
+    statut[data["CODITDBDF_PAR"].isna()] = "sans compte perso"
+    statut[interdit] = "interdit"
+    return statut
+
+
+def v_cramer(a, b):
+    """V de Cramér entre deux variables qualitatives, les manquants formant une modalité."""
+    tab = pd.crosstab(a.astype(object).fillna("manquant"), b.astype(object).fillna("manquant"))
+    if min(tab.shape) < 2:
+        return 0.0
+    chi2 = chi2_contingency(tab, correction=False)[0]
+    return np.sqrt(chi2 / (tab.to_numpy().sum() * (min(tab.shape) - 1)))
+
+
+def paires_qualitatives(X, ivs):
+    """V de Cramér de toutes les paires de variables qualitatives (var_1 = plus forte en IV)."""
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    cols = [v for v in ivs.index if not pd.api.types.is_numeric_dtype(X[v])]
+    lignes = []
+    for i, a in enumerate(cols):
+        for b in cols[i + 1:]:
+            v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+            lignes.append({"var_1": v1, "IV_1": ivs.loc[v1, "IV"], "nb_mod_1": X[v1].nunique(dropna=False),
+                           "var_2": v2, "IV_2": ivs.loc[v2, "IV"], "nb_mod_2": X[v2].nunique(dropna=False),
+                           "V_cramer": round(v_cramer(X[a], X[b]), 3)})
+    tab = pd.DataFrame(lignes)
+    return tab.sort_values("V_cramer", ascending=False).reset_index(drop=True)
+
+
+def liens_quali_quanti(X, ivs, seuil=0.49):
+    """Liens entre chaque variable qualitative et chaque variable numérique (eta² sur les rangs).
+
+    eta² = part de la variance des rangs de la numérique expliquée par les modalités de la
+    qualitative (manquants = modalité), sur les lignes où la numérique est renseignée ; c'est
+    l'équivalent d'un rho² : le seuil 0,49 correspond à |rho| = 0,7. Renvoie les paires >= seuil.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    quali = [v for v in ivs.index if not pd.api.types.is_numeric_dtype(X[v])]
+    quanti = [v for v in ivs.index if pd.api.types.is_numeric_dtype(X[v])]
+    lignes = []
+    for q in quali:
+        groupes = X[q].astype(object).fillna("manquant")
+        for v in quanti:
+            ok = X[v].notna()
+            r = X.loc[ok, v].rank()
+            if ok.sum() < MIN_EFFECTIF or r.var() == 0:
+                continue
+            moyennes = r.groupby(groupes[ok]).transform("mean")
+            eta2 = ((moyennes - r.mean()) ** 2).sum() / ((r - r.mean()) ** 2).sum()
+            if eta2 >= seuil:
+                lignes.append({"qualitative": q, "IV_quali": ivs.loc[q, "IV"],
+                               "numerique": v, "IV_num": ivs.loc[v, "IV"], "eta2": round(eta2, 3)})
+    tab = pd.DataFrame(lignes, columns=["qualitative", "IV_quali", "numerique", "IV_num", "eta2"])
+    return tab.sort_values("eta2", ascending=False).reset_index(drop=True)
 
 
 def extremes(X):
