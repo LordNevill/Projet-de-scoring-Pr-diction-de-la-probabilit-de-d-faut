@@ -37,8 +37,13 @@ SENS_ATTENDU = {"retard_max_12m": "hausse", "retard_max_48m": "hausse", "nb_fene
 
 
 def charger_segment(chemin):
-    """Lit la table pro et ne garde que les PP sans engagement."""
-    df = pd.read_sas(chemin, format="sas7bdat", encoding="latin-1")
+    """Lit la table pro (.sas7bdat, éventuellement compressée en .gz) et ne garde que les PP sans engagement."""
+    if str(chemin).endswith(".gz"):
+        import gzip
+        with gzip.open(chemin, "rb") as fichier:
+            df = pd.read_sas(fichier, format="sas7bdat", encoding="latin-1")
+    else:
+        df = pd.read_sas(chemin, format="sas7bdat", encoding="latin-1")
     pp = df["type_PM_PP"].str.strip() == "PP"
     sans_engagement = df["has_engagement"] == 0
     return df[pp & sans_engagement].reset_index(drop=True)
@@ -1313,3 +1318,27 @@ def calibrage_test(chr_, y, table):
                       "incertitude": obar * (1 - obar), "brier_pd_constante": obar * (1 - obar),
                       "HL": hl, "HL_p_valeur": chi2.sf(hl, len(table)),
                       "defauts_attendus": float(p.sum()), "defauts_observes": int(y.sum())}).round(6)
+
+
+
+# ---------------------------------------------------------------------------
+# Échantillon hors période (OOT) : même chaîne, rien n'est réappris
+# ---------------------------------------------------------------------------
+def preparer_oot(brut):
+    """Applique à l'OOT chargé (charger_segment) exactement la préparation du développement, sans rien réapprendre."""
+    oot = preparer_variables(brut)
+    oot = creer_variables(oot)
+    oot["statut_interdit"] = statut_interdit(oot)
+    oot["naf_section"] = section_naf(oot["naf_division"])
+    return oot
+
+
+def controle_oot(oot, reference, colonnes):
+    """Compare l'OOT à un échantillon de référence (par exemple le test) : colonnes absentes et
+    écart de taux de valeurs manquantes (en points), pour repérer un changement de définition."""
+    absentes = [c for c in colonnes if c not in oot.columns]
+    communes = [c for c in colonnes if c in oot.columns]
+    manq = pd.DataFrame({"manquants_ref_%": 100 * reference[communes].isna().mean(),
+                         "manquants_oot_%": 100 * oot[communes].isna().mean()})
+    manq["ecart_pts"] = manq["manquants_oot_%"] - manq["manquants_ref_%"]
+    return absentes, manq.round(1).sort_values("ecart_pts", key=abs, ascending=False)
