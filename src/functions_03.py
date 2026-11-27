@@ -2,6 +2,8 @@
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2_contingency
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 
 CIBLE = "ddefaut_ndb"
@@ -12,6 +14,26 @@ GRAINE = 12345
 # colonnes qui ne sont jamais des variables explicatives
 A_EXCLURE = [ID, DATE, CIBLE, "type_PM_PP", "has_engagement", "code_marche_v2", "CODNAF2"]
 MIN_EFFECTIF = 30  # en dessous, un taux de défaut n'est pas affiché
+
+
+# fenêtres d'historique (défaut et arriérés) : 4 sur les 12 derniers mois, 8 sur 48 mois
+FENETRES_12M = ["Mm1_Mm3", "Mm4_Mm6", "Mm7_Mm9", "Mm10_Mm12"]
+FENETRES_48M = FENETRES_12M + ["Mm13_Mm18", "Mm19_Mm24", "Mm25_Mm36", "Mm37_Mm48"]
+SOLDES_TRIM = ["CRTAD_AG_SOLDE_T", "CRTAD_AG_SOLDE_T1", "CRTAD_AG_SOLDE_T2",
+               "CRTAD_AG_SOLDE_T3", "CRTAD_AG_SOLDE_T4"]
+NOUVELLES = ["retard_max_12m", "retard_max_48m", "nb_fenetres_retard", "incident_48m",
+             "tresorerie_en_mois_ca", "poids_debits", "ecart_activite", "volatilite_relative_solde",
+             "montant_par_ecriture", "couverture_decouvert", "part_jours_debiteurs"]
+# testées puis écartées à l'étape 6 : tendance_retard (doublon de retard_max_12m),
+# perte_tresorerie_en_mois_ca (aucun écart de risque hors manquants), part_ca_chez_lcl (CA jamais déclaré),
+# choc_activite (risque en U, remplacée par ecart_activite = |choc_activite - 1|)
+
+# sens attendu, fixé avant de voir les résultats : le risque augmente ou diminue avec la variable
+SENS_ATTENDU = {"retard_max_12m": "hausse", "retard_max_48m": "hausse", "nb_fenetres_retard": "hausse",
+                "incident_48m": "hausse", "tresorerie_en_mois_ca": "baisse", "poids_debits": "hausse",
+                "ecart_activite": "hausse", "volatilite_relative_solde": "hausse",
+                "montant_par_ecriture": "à vérifier", "couverture_decouvert": "baisse",
+                "part_jours_debiteurs": "hausse"}
 
 
 def charger_segment(chemin):
@@ -144,6 +166,8 @@ def qualite(X, y):
 
 def classes(x, n_classes=5):
     """Découpe une variable en classes : quantiles (numérique) ou modalités (texte)."""
+    if x.isna().all():  # variable vide : une seule classe
+        return pd.Series("manquant", index=x.index)
     numerique = pd.api.types.is_numeric_dtype(x)
     frequente = x.mode().iloc[0]  # valeur la plus fréquente (souvent 0)
     part = (x == frequente).mean()
@@ -191,6 +215,316 @@ def tableau_iv(X, y, n_classes=5):
     return tab.sort_values("IV", ascending=False).round(3)
 
 
+def ratio(a, b):
+    """a / b, manquant quand le dénominateur est nul (ratio non calculable)."""
+    return a / b.where(b != 0)
+
+
+def creer_variables(data):
+    """Nouvelles variables (cours 2.4), calculées avec l'information connue à l'observation.
+
+    Historique (agrégats sur les fenêtres passées) :
+    - retard_max_12m / retard_max_48m : plus long arriéré (jours) sur 12 / 48 mois ;
+    - nb_fenetres_retard : nombre de fenêtres avec un arriéré sur 48 mois ;
+    - incident_48m : 1 si défaut ou arriéré sur 48 mois, ou interdit de chéquier à date.
+    Fonctionnement du compte (ratios et tendances) :
+    - tresorerie_en_mois_ca : solde moyen en mois de mouvement d'affaires (moyenne 12 mois) ;
+    - poids_debits : montants débiteurs (découvert) / montants créditeurs sur 12 mois ;
+    - ecart_activite : |mouvement d'affaires du mois / sa moyenne sur 12 mois - 1|
+      (0 = mois habituel ; le risque monte avec une chute comme avec un pic) ;
+    - volatilite_relative_solde : écart-type des 5 soldes trimestriels / leur moyenne (en valeur absolue) ;
+    - montant_par_ecriture : mouvement d'affaires sur 3 mois / nombre d'écritures sur 3 mois ;
+    - couverture_decouvert : (avoirs + solde positif) / découvert mensuel moyen ;
+    - part_jours_debiteurs : jours débiteurs / (jours débiteurs + créditeurs) sur 2 trimestres.
+    Un dénominateur nul donne un manquant, qui formera une classe à la discrétisation.
+    """
+    X = data.copy()
+    dfo_48 = X[["Dfo_max_" + w for w in FENETRES_48M]]
+    arr_12 = X[["NBJ_ARR_SS_max_" + w for w in FENETRES_12M]]
+    arr_48 = X[["NBJ_ARR_SS_max_" + w for w in FENETRES_48M]]
+
+    X["retard_max_12m"] = arr_12.max(axis=1)
+    X["retard_max_48m"] = arr_48.max(axis=1)
+    X["nb_fenetres_retard"] = (arr_48 > 0).sum(axis=1)
+
+    # interdit de chéquier : tout code autre que "0000" (manquant = pas d'information)
+    interdit = pd.Series(False, index=X.index)
+    for col in ["CODITDBDF_PRO", "CODITDBDF_PAR"]:
+        interdit |= X[col].notna() & (X[col] != "0000")
+    X["incident_48m"] = ((dfo_48.max(axis=1) > 0) | (X["retard_max_48m"] > 0) | interdit).astype(int)
+
+    mvt_12m = X["CRTOC_AG_MVTAFF_IND_0010"]  # mouvement d'affaires mensuel moyen sur 12 mois
+    decouvert = X["CRTOC_AG_LIGDEB_IND_0015"].abs()
+    X["tresorerie_en_mois_ca"] = ratio(X["solde_DAV_moyen"], mvt_12m)
+    X["poids_debits"] = ratio(decouvert, X["CRTOC_AG_LIGCRE_IND_0009"])
+    X["ecart_activite"] = (ratio(X["CRTOC_IND_0010"], mvt_12m) - 1).abs()
+    X["volatilite_relative_solde"] = ratio(X["SOLDE_VOLATILITE_5T"], X[SOLDES_TRIM].mean(axis=1).abs())
+    X["montant_par_ecriture"] = ratio(3 * X["CRTOC_AG_MVTAFF_2T_IND_0010"], X["CRTAD_AG_NBECR_A"])
+
+    reserve = X["ENCOURS_PAR"].fillna(0) + X["solde_DAV_moyen"].clip(lower=0)
+    X["couverture_decouvert"] = ratio(reserve, decouvert / 12)
+    jours_deb, jours_cre = X["CRTOC_AG_NBJDEB_2T_IND_0015"], X["CRTOC_AG_NBJCRE_2T_IND_0009"]
+    X["part_jours_debiteurs"] = ratio(jours_deb, jours_deb + jours_cre)
+    return X
+
+
+def gini_univarie(x, y):
+    """Gini (2 x AUC - 1) d'une variable seule, sur les valeurs renseignées.
+
+    Négatif : le risque baisse quand la variable augmente.
+    """
+    present = x.notna()
+    if y[present].nunique() < 2 or x[present].nunique() < 2:
+        return np.nan
+    return 2 * roc_auc_score(y[present], x[present]) - 1
+
+
+def apercu_variables(X, y, colonnes):
+    """Premier contrôle de nouvelles variables : renseignement, part non nulle, Gini, IV."""
+    tab = pd.DataFrame({
+        "pct_renseigne": [100 * X[c].notna().mean() for c in colonnes],
+        "pct_non_nul": [100 * (X[c].fillna(0) != 0).mean() for c in colonnes],
+        "nb_valeurs": [X[c].nunique() for c in colonnes],
+        "gini_univarie": [gini_univarie(X[c], y) for c in colonnes],
+        "IV": [iv(X[c], y) for c in colonnes],
+    }, index=colonnes)
+    return tab.round(3).sort_values("IV", ascending=False)
+
+
+# familles de variables (début du nom -> famille), utilisées pour l'analyse des redondances.
+# L'ordre compte : la première règle qui correspond l'emporte.
+FAMILLES = [
+    ("incidents", ["Dfo_max_", "NBJ_ARR_SS", "mois_depuis_DATE_DERNIER_DFO", "mois_depuis_DATE_PREMIER_ARR",
+                   "mois_depuis_DATE_SAIN", "anciennete_jour_sain", "CAUSE_SAIN", "CODITDBDF_",
+                   "retard_max_", "nb_fenetres_retard", "incident_48m", "TOTAL_LITIGES", "RATIO_LITIGES"]),
+    ("epargne", ["ENCOURS_PAR", "CRTAE_AG_SLDEPA", "MNTAUTCRT_AG_EPTE", "CRTAD_IND_0205", "CRTAV_IND_0165",
+                 "CRTAT_IND_0205", "TOTAL_TITRES", "TOTAL_EPS", "PART_EPARGNE", "RATIO_MOUV_AFF_SUR_EPARGNE",
+                 "RATIO_SOLDE_MOYEN_SUR_EPARGNE", "couverture_decouvert"]),
+    ("decouvert", ["solde_debiteur", "CRTAD_IND_0015", "CRTAD_AG_NBJDE", "CRTOC_IND_0301", "CRTOC_AG_NBJDEB",
+                   "CRTOC_AG_NBJCRE", "CRTOC_AG_LIGDEB", "NBJDE_RATIO", "RATIO_NBJDEB", "RATIO3_PRO",
+                   "poids_debits", "part_jours_debiteurs"]),
+    ("solde", ["solde_DAV_moyen", "solde_crediteur", "CRTOC_SLD_MOY", "CRTOC_IND_0164", "CRTAD_IND_0038",
+               "CRTAD_AG_SOLDE", "CRTOP_AG_IND_0038", "MINSOLDE_PAR", "SOLDE_", "tresorerie_en_mois_ca",
+               "volatilite_relative_solde"]),
+    ("activite", ["CRTOC_AG_LIGCRE", "CRTOC_IND_0010", "CRTOC_MOY_MVTAFF", "CRTOC_AG_MVTAFF", "CRTAD_AG_MVTAFF",
+                  "MVTAFF_", "CRTOC_TOK", "RATIO1_PRO", "CRTAD_IND_0042", "CRTAD_AG_NBECR", "NBECR_",
+                  "RATIO_ECR", "MNT_HA102", "ecart_activite", "montant_par_ecriture"]),
+    ("credit", ["NB_CCT", "TX_UTIL_CCT", "CRTAR_IND", "CRTPI_IND", "engagement", "nb_credit", "nb_PGE"]),
+    ("profil", ["ANCIENNETE_modif", "CODETAJUR", "naf_division", "nb_", "flag_"]),
+]
+
+
+def famille(nom):
+    """Famille d'une variable d'après le début de son nom ("autre" si aucune règle ne correspond)."""
+    for fam, debuts in FAMILLES:
+        if any(nom.startswith(d) for d in debuts):
+            return fam
+    return "autre"
+
+
+def tableau_candidats(X, y, n_classes=5):
+    """IV de toutes les variables candidates, avec leur famille et leur origine (brute / nouvelle)."""
+    tab = tableau_iv(X, y, n_classes)
+    tab["famille"] = [famille(v) for v in tab.index]
+    tab["origine"] = ["nouvelle" if v in NOUVELLES else "brute" for v in tab.index]
+    return tab
+
+
+def valeur_dominante_par_mois(data, col):
+    """Valeur la plus fréquente d'une variable et sa part (%), pour chaque mois d'observation."""
+    lignes = {}
+    for mois, x in data.groupby(DATE)[col]:
+        dominante = x.mode().iloc[0]
+        lignes[mois] = {"valeur_dominante": dominante, "part_%": round(100 * (x == dominante).mean(), 1)}
+    return pd.DataFrame(lignes).T
+
+
+def paires_correlees(X, ivs, seuil=0.7):
+    """Paires de variables numériques d'une même famille avec |rho de Spearman| >= seuil.
+
+    `ivs` : tableau de tableau_candidats (colonnes IV et famille). Dans chaque paire,
+    var_1 est la plus forte en IV. La corrélation est calculée sur les lignes où les deux
+    variables sont renseignées (au moins MIN_EFFECTIF lignes). La sélection se fait sur
+    Spearman (rangs) ; Pearson (linéaire, sensible aux extrêmes) est donné à titre indicatif.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    lignes = []
+    for fam, groupe in ivs.groupby("famille"):
+        cols = [v for v in groupe.index if pd.api.types.is_numeric_dtype(X[v])]
+        if len(cols) < 2:
+            continue
+        rho = X[cols].corr(method="spearman", min_periods=MIN_EFFECTIF)
+        pearson = X[cols].corr(method="pearson", min_periods=MIN_EFFECTIF)
+        for i, a in enumerate(cols):
+            for b in cols[i + 1:]:
+                r = rho.loc[a, b]
+                if abs(r) >= seuil:
+                    v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+                    lignes.append({"famille": fam, "var_1": v1, "IV_1": ivs.loc[v1, "IV"],
+                                   "var_2": v2, "IV_2": ivs.loc[v2, "IV"], "rho": round(r, 3),
+                                   "pearson": round(pearson.loc[a, b], 3)})
+    tab = pd.DataFrame(lignes, columns=["famille", "var_1", "IV_1", "var_2", "IV_2", "rho", "pearson"])
+    return tab.sort_values(["famille", "rho"], key=lambda c: c.abs() if c.name == "rho" else c,
+                           ascending=[True, False]).reset_index(drop=True)
+
+
+def tri_redondances(X, ivs, seuil=0.7, prioritaires=(), ecartees=None):
+    """Garde une variable par groupe de variables redondantes, famille par famille.
+
+    - `ecartees` : {variable: motif} écartées d'office avant le tri (décision documentée) ;
+    - variables qualitatives : gardées ici, traitées à part avec le V de Cramér ;
+    - variables numériques : dans chaque famille, parcourues dans l'ordre `prioritaires`
+      (stabilité) puis par IV décroissant ; une variable est gardée si son |rho de Spearman|
+      avec chaque variable déjà gardée de sa famille est < seuil, sinon écartée.
+    Renvoie un tableau variable / famille / IV / décision / motif.
+    """
+    ecartees = ecartees or {}
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    lignes = []
+    for fam, groupe in ivs.groupby("famille"):
+        numeriques = []
+        for v in groupe.index:
+            if v in ecartees:
+                lignes.append((v, fam, groupe.loc[v, "IV"], "écartée", ecartees[v]))
+            elif not pd.api.types.is_numeric_dtype(X[v]):
+                lignes.append((v, fam, groupe.loc[v, "IV"], "gardée", "qualitative (V de Cramér, 8.5)"))
+            else:
+                numeriques.append(v)
+        if not numeriques:
+            continue
+        rho = X[numeriques].corr(method="spearman", min_periods=MIN_EFFECTIF).abs()
+        par_iv = groupe.loc[numeriques, "IV"].sort_values(ascending=False).index
+        ordre = [v for v in prioritaires if v in numeriques] + [v for v in par_iv if v not in prioritaires]
+        gardees = []
+        for v in ordre:
+            proches = rho.loc[v, gardees][rho.loc[v, gardees] >= seuil] if gardees else pd.Series(dtype=float)
+            if proches.empty:
+                gardees.append(v)
+                motif = "prioritaire (stabilité)" if v in prioritaires else ""
+                lignes.append((v, fam, groupe.loc[v, "IV"], "gardée", motif))
+            else:
+                w = proches.idxmax()
+                lignes.append((v, fam, groupe.loc[v, "IV"], "écartée", f"liée à {w} (rho = {proches.max():.2f})"))
+    tab = pd.DataFrame(lignes, columns=["variable", "famille", "IV", "decision", "motif"]).set_index("variable")
+    tab["_ordre"] = (tab["decision"] == "écartée").astype(int)  # gardées d'abord
+    return tab.sort_values(["famille", "_ordre", "IV"], ascending=[True, True, False]).drop(columns="_ordre")
+
+
+def paires_entre_familles(X, ivs, seuil=0.7):
+    """Paires de variables numériques de familles différentes avec |rho de Spearman| >= seuil.
+
+    Complète paires_correlees (même famille) : le tri par famille ne compare jamais deux
+    variables de familles différentes. Dans chaque paire, var_1 est la plus forte en IV.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    cols = [v for v in ivs.index if pd.api.types.is_numeric_dtype(X[v])]
+    rho = X[cols].corr(method="spearman", min_periods=MIN_EFFECTIF)
+    lignes = []
+    for i, a in enumerate(cols):
+        for b in cols[i + 1:]:
+            r = rho.loc[a, b]
+            if ivs.loc[a, "famille"] != ivs.loc[b, "famille"] and abs(r) >= seuil:
+                v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+                lignes.append({"var_1": v1, "famille_1": ivs.loc[v1, "famille"], "IV_1": ivs.loc[v1, "IV"],
+                               "var_2": v2, "famille_2": ivs.loc[v2, "famille"], "IV_2": ivs.loc[v2, "IV"],
+                               "rho": round(r, 3)})
+    tab = pd.DataFrame(lignes, columns=["var_1", "famille_1", "IV_1", "var_2", "famille_2", "IV_2", "rho"])
+    return tab.sort_values("rho", key=abs, ascending=False).reset_index(drop=True)
+
+
+def multicolinearite(X):
+    """VIF et indice de conditionnement des variables numériques, calculés sur les rangs.
+
+    Chaque variable est remplacée par ses rangs (cohérent avec Spearman) et ses manquants par
+    le rang médian, pour que tous les clients comptent : la matrice des corrélations obtenue
+    est alors une vraie matrice de corrélation. Limite : remplacer les manquants par la
+    médiane affaiblit les liens des variables souvent manquantes (le fait d'être manquant
+    sera traité comme une classe à la discrétisation).
+    - VIF_j = j-ème terme diagonal de l'inverse de la matrice des corrélations = 1 / (1 - R²_j) ;
+    - kappa = racine(plus grande valeur propre / plus petite) ;
+    - direction : poids des variables sur le vecteur propre de la plus petite valeur propre,
+      c'est-à-dire la combinaison de variables presque constante (le groupe colinéaire).
+    Renvoie (tableau VIF, kappa, direction).
+    """
+    num = X.select_dtypes(include="number")
+    rangs = num.rank()
+    rangs = rangs.fillna(rangs.median())
+    R = rangs.corr().to_numpy()
+    valeurs, vecteurs = np.linalg.eigh(R)  # valeurs propres croissantes
+    vif = pd.DataFrame({"VIF": np.diag(np.linalg.pinv(R)),
+                        "pct_renseigne": 100 * num.notna().mean()}, index=num.columns)
+    kappa = np.sqrt(valeurs.max() / valeurs.min())
+    direction = pd.Series(vecteurs[:, 0], index=num.columns)
+    direction = direction[direction.abs().sort_values(ascending=False).index]
+    return vif.sort_values("VIF", ascending=False).round(2), round(kappa, 1), direction.round(3)
+
+
+def statut_interdit(data):
+    """Regroupe les deux indicateurs d'interdit bancaire (8.5) en une variable à 3 modalités.
+
+    CODITDBDF_PRO est toujours renseigné et repère tous les interdits ; CODITDBDF_PAR est
+    identique quand il est renseigné, mais manquant pour les clients sans compte perso, ce qui
+    est en soi un signal. Modalités : "interdit" (PRO différent de "0000"), "sans compte perso"
+    (non interdit, PAR manquant), "avec compte perso" (non interdit, PAR renseigné).
+    """
+    interdit = data["CODITDBDF_PRO"].notna() & (data["CODITDBDF_PRO"] != "0000")
+    statut = pd.Series("avec compte perso", index=data.index)
+    statut[data["CODITDBDF_PAR"].isna()] = "sans compte perso"
+    statut[interdit] = "interdit"
+    return statut
+
+
+def v_cramer(a, b):
+    """V de Cramér entre deux variables qualitatives, les manquants formant une modalité."""
+    tab = pd.crosstab(a.astype(object).fillna("manquant"), b.astype(object).fillna("manquant"))
+    if min(tab.shape) < 2:
+        return 0.0
+    chi2 = chi2_contingency(tab, correction=False)[0]
+    return np.sqrt(chi2 / (tab.to_numpy().sum() * (min(tab.shape) - 1)))
+
+
+def paires_qualitatives(X, ivs):
+    """V de Cramér de toutes les paires de variables qualitatives (var_1 = plus forte en IV)."""
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    cols = [v for v in ivs.index if not pd.api.types.is_numeric_dtype(X[v])]
+    lignes = []
+    for i, a in enumerate(cols):
+        for b in cols[i + 1:]:
+            v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+            lignes.append({"var_1": v1, "IV_1": ivs.loc[v1, "IV"], "nb_mod_1": X[v1].nunique(dropna=False),
+                           "var_2": v2, "IV_2": ivs.loc[v2, "IV"], "nb_mod_2": X[v2].nunique(dropna=False),
+                           "V_cramer": round(v_cramer(X[a], X[b]), 3)})
+    tab = pd.DataFrame(lignes)
+    return tab.sort_values("V_cramer", ascending=False).reset_index(drop=True)
+
+
+def liens_quali_quanti(X, ivs, seuil=0.49):
+    """Liens entre chaque variable qualitative et chaque variable numérique (eta² sur les rangs).
+
+    eta² = part de la variance des rangs de la numérique expliquée par les modalités de la
+    qualitative (manquants = modalité), sur les lignes où la numérique est renseignée ; c'est
+    l'équivalent d'un rho² : le seuil 0,49 correspond à |rho| = 0,7. Renvoie les paires >= seuil.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    quali = [v for v in ivs.index if not pd.api.types.is_numeric_dtype(X[v])]
+    quanti = [v for v in ivs.index if pd.api.types.is_numeric_dtype(X[v])]
+    lignes = []
+    for q in quali:
+        groupes = X[q].astype(object).fillna("manquant")
+        for v in quanti:
+            ok = X[v].notna()
+            r = X.loc[ok, v].rank()
+            if ok.sum() < MIN_EFFECTIF or r.var() == 0:
+                continue
+            moyennes = r.groupby(groupes[ok]).transform("mean")
+            eta2 = ((moyennes - r.mean()) ** 2).sum() / ((r - r.mean()) ** 2).sum()
+            if eta2 >= seuil:
+                lignes.append({"qualitative": q, "IV_quali": ivs.loc[q, "IV"],
+                               "numerique": v, "IV_num": ivs.loc[v, "IV"], "eta2": round(eta2, 3)})
+    tab = pd.DataFrame(lignes, columns=["qualitative", "IV_quali", "numerique", "IV_num", "eta2"])
+    return tab.sort_values("eta2", ascending=False).reset_index(drop=True)
+
+
 def extremes(X):
     """Valeurs extrêmes des variables numériques : quantiles, négatifs, hors IQR."""
     num = X.select_dtypes(include="number")
@@ -206,3 +540,694 @@ def extremes(X):
         "pct_negatif": 100 * (num < 0).mean(),
         "pct_hors_iqr": 100 * hors_iqr.mean(),
     }).round(2)
+
+
+# ---------------------------------------------------------------------------
+# Étape 9 : discrétisation (cours, chapitre 4)
+# ---------------------------------------------------------------------------
+VOLUME_MIN = 0.02  # part minimale de clients par classe
+DEFAUTS_MIN = 10   # défauts minimaux par classe : erreur relative du taux ~ 1/racine(10) ~ 30 %
+ECART_MIN = 0.30   # écart relatif minimal de taux de défaut entre deux classes voisines
+N_FIN = 20         # nombre de classes du découpage fin (quantiles)
+
+
+def arrondir(v):
+    """Arrondit une borne à 2 chiffres significatifs (bornes lisibles dans la grille)."""
+    return 0.0 if v == 0 else float(f"{v:.2g}")
+
+
+def _fusionner(groupes, n_total, sens):
+    """Fusionne des classes voisines tant qu'une règle du cours n'est pas respectée.
+
+    `groupes` : liste ordonnée de dicts {n, d, ...} (effectif, défauts). Règles, dans l'ordre :
+    1. volume >= VOLUME_MIN et défauts >= DEFAUTS_MIN (sinon fusion avec la voisine de taux le plus proche) ;
+    2. monotonie dans le sens `sens` (+1 : le risque croît) ;
+    3. écart relatif >= ECART_MIN entre voisines (taux haut / taux bas - 1).
+    """
+    def fusion(i):  # fusionne i et i+1
+        a, b = groupes[i], groupes[i + 1]
+        groupes[i:i + 2] = [{"n": a["n"] + b["n"], "d": a["d"] + b["d"], "membres": a["membres"] + b["membres"]}]
+
+    while len(groupes) > 1:
+        taux = [g["d"] / g["n"] for g in groupes]
+        petits = [i for i, g in enumerate(groupes) if g["n"] / n_total < VOLUME_MIN or g["d"] < DEFAUTS_MIN]
+        if petits:
+            i = min(petits, key=lambda k: groupes[k]["n"])
+            voisins = [j for j in (i - 1, i + 1) if 0 <= j < len(groupes)]
+            j = min(voisins, key=lambda k: abs(taux[k] - taux[i]))
+            fusion(min(i, j))
+            continue
+        ecarts = [sens * (taux[i + 1] - taux[i]) for i in range(len(groupes) - 1)]
+        non_monotones = [i for i, e in enumerate(ecarts) if e <= 0]
+        if non_monotones:
+            fusion(min(non_monotones, key=lambda k: abs(ecarts[k])))
+            continue
+        relatifs = [max(taux[i], taux[i + 1]) / min(taux[i], taux[i + 1]) - 1 for i in range(len(groupes) - 1)]
+        proches = [i for i, r in enumerate(relatifs) if r < ECART_MIN]
+        if proches:
+            fusion(min(proches, key=lambda k: relatifs[k]))
+            continue
+        break
+    return groupes
+
+
+def apprendre_classes(x, y):
+    """Apprend sur le train les classes d'une variable (découpage fin puis fusions).
+
+    Numérique : N_FIN quantiles aux bornes arrondies, intervalles ]a ; b], sens du risque
+    donné par le signe du rho de Spearman avec la cible ; les manquants forment une classe
+    à part si elle respecte volume et défauts, sinon ils rejoignent la classe de taux le plus proche.
+    Qualitative : modalités (manquant = modalité) triées par taux de défaut, puis fusions.
+    Renvoie une règle (dict) à appliquer telle quelle à tous les échantillons.
+    """
+    n_total = len(x)
+    if not pd.api.types.is_numeric_dtype(x):
+        x = x.astype(object).fillna("manquant")
+        stats = y.groupby(x).agg(["size", "sum"]).assign(taux=lambda t: t["sum"] / t["size"]).sort_values("taux")
+        groupes = [{"n": r["size"], "d": r["sum"], "membres": [m]} for m, r in stats.iterrows()]
+        groupes = _fusionner(groupes, n_total, sens=1)
+        modalites = {m: k for k, g in enumerate(groupes) for m in g["membres"]}
+        noms = [", ".join(map(str, g["membres"])) if len(g["membres"]) <= 4
+                else f"{len(g['membres'])} modalités" for g in groupes]
+        defaut = max(range(len(groupes)), key=lambda k: groupes[k]["n"])  # modalité inconnue -> plus grosse classe
+        regle = {"type": "quali", "modalites": modalites, "defaut": defaut, "traitement_manquants": "modalité"}
+        return _ordonner(regle, groupes, noms)
+
+    renseigne = x.notna()
+    xr, yr = x[renseigne], y[renseigne]
+    coupures = np.unique([arrondir(q) for q in xr.quantile(np.linspace(0, 1, N_FIN + 1)[1:-1])])
+    fin = np.searchsorted(coupures, xr, side="left")
+    n = np.bincount(fin, minlength=len(coupures) + 1)
+    d = np.bincount(fin, weights=yr, minlength=len(coupures) + 1)
+    groupes = [{"n": n[k], "d": d[k], "membres": [k]} for k in range(len(n)) if n[k] > 0]
+    rho = pd.Series(xr.to_numpy()).corr(pd.Series(yr.to_numpy()), method="spearman") if xr.nunique() > 1 else 0
+    sens = -1 if rho < 0 else 1
+    groupes = _fusionner(groupes, n_total, sens)
+    # borne haute de chaque classe = coupure fine de son dernier membre (la dernière va jusqu'à +inf)
+    hautes = [coupures[g["membres"][-1]] for g in groupes[:-1]]
+    bornes = [-np.inf] + hautes + [np.inf]
+    noms = [f"]{bornes[k]:g} ; {bornes[k + 1]:g}]" for k in range(len(groupes))]
+
+    n_m, d_m = int((~renseigne).sum()), y[~renseigne].sum()
+    traitement = "aucun en train"
+    if n_m > 0 and (n_m / n_total >= VOLUME_MIN and d_m >= DEFAUTS_MIN):
+        groupes.append({"n": n_m, "d": d_m, "membres": ["manquant"]})
+        noms.append("manquant")
+        manquant, traitement = len(groupes) - 1, "classe à part"
+    elif n_m > 0:
+        taux_m = d_m / n_m
+        manquant = min(range(len(groupes)), key=lambda k: abs(groupes[k]["d"] / groupes[k]["n"] - taux_m))
+        groupes[manquant] = {**groupes[manquant], "n": groupes[manquant]["n"] + n_m, "d": groupes[manquant]["d"] + d_m}
+        noms[manquant] += " + manquant"
+        traitement = "fusionnés"
+    else:  # aucun manquant en train : un manquant futur ira dans la classe la plus risquée (prudence)
+        manquant = max(range(len(groupes)), key=lambda k: groupes[k]["d"] / groupes[k]["n"])
+    regle = {"type": "num", "hautes": hautes, "manquant": manquant, "sens": sens, "traitement_manquants": traitement}
+    return _ordonner(regle, groupes, noms)
+
+
+def _ordonner(regle, groupes, noms):
+    """Numérote les classes du moins risqué (1) au plus risqué, et leur donne un libellé."""
+    ordre = sorted(range(len(groupes)), key=lambda k: groupes[k]["d"] / groupes[k]["n"])
+    rang = {k: r + 1 for r, k in enumerate(ordre)}
+    regle["libelles"] = {k: f"{rang[k]}: {noms[k]}" for k in range(len(groupes))}
+    return regle
+
+
+def appliquer_classes(x, regle):
+    """Applique une règle apprise sur le train (aucun recalcul) : renvoie le libellé de classe."""
+    if regle["type"] == "quali":
+        k = x.astype(object).fillna("manquant").map(regle["modalites"]).fillna(regle["defaut"]).astype(int)
+    else:
+        k = pd.Series(np.searchsorted(regle["hautes"], x.fillna(0), side="left"), index=x.index)
+        k = k.where(x.notna(), regle["manquant"])
+    return k.map(regle["libelles"])
+
+
+def table_woe(c, y):
+    """Effectif, part, défauts, taux de défaut et WoE par classe ; IV en attribut."""
+    tab = pd.crosstab(c, y).reindex(columns=[0, 1], fill_value=0)
+    sains = (tab[0] + 0.5) / (tab[0] + 0.5).sum()
+    defauts = (tab[1] + 0.5) / (tab[1] + 0.5).sum()
+    out = pd.DataFrame({"effectif": tab.sum(axis=1), "part_%": 100 * tab.sum(axis=1) / tab.values.sum(),
+                        "defauts": tab[1], "taux_%": 100 * tab[1] / tab.sum(axis=1),
+                        "WoE": np.log(sains / defauts)})
+    out.index.name = "classe"
+    out = out.sort_index(key=lambda s: s.str.split(":").str[0].astype(int))
+    out.attrs["IV"] = float(((defauts - sains) * np.log(defauts / sains)).sum())
+    return out.round(3)
+
+
+def discretiser(X, y, X_valid, y_valid):
+    """Apprend les classes de chaque variable sur le train et résume le résultat.
+
+    Synthèse par variable : nombre de classes, IV train et validation (mêmes bornes),
+    nombre d'inversions en validation (classes voisines dont l'ordre de risque s'inverse),
+    part de la plus petite classe en validation, traitement des manquants.
+    Renvoie (règles, synthèse).
+    """
+    regles, lignes = {}, []
+    for v in X.columns:
+        regle = apprendre_classes(X[v], y)
+        regles[v] = regle
+        tr = table_woe(appliquer_classes(X[v], regle), y)
+        va_complet = table_woe(appliquer_classes(X_valid[v], regle), y_valid)
+        va = va_complet.reindex(tr.index)
+        taux_va = va["taux_%"].to_numpy()
+        inversions = int(np.sum(np.diff(taux_va[~np.isnan(taux_va)]) < 0))
+        lignes.append({"variable": v, "nb_classes": len(tr), "IV_train": tr.attrs["IV"], "IV_valid": va_complet.attrs["IV"],
+                       "inversions_valid": inversions, "classe_min_valid_%": va["part_%"].min(),
+                       "manquants": regle["traitement_manquants"]})
+    synthese = pd.DataFrame(lignes).set_index("variable").round(3).sort_values("IV_train", ascending=False)
+    return regles, synthese
+
+
+def detail_classes(v, regles, echantillons):
+    """Table d'une variable : classes en lignes, effectif / taux de défaut par échantillon en colonnes.
+
+    `echantillons` : {nom: (X, y)}, par exemple train, validation et test.
+    """
+    morceaux = {}
+    for nom, (Xe, ye) in echantillons.items():
+        t = table_woe(appliquer_classes(Xe[v], regles[v]), ye)
+        morceaux[nom] = t[["part_%", "taux_%"] + (["WoE"] if not morceaux else [])]
+    return pd.concat(morceaux, axis=1)
+
+
+# sections NAF (nomenclature officielle) : première et dernière division de chaque section
+SECTIONS_NAF = [("A", 1, 3), ("B", 5, 9), ("C", 10, 33), ("D", 35, 35), ("E", 36, 39), ("F", 41, 43),
+                ("G", 45, 47), ("H", 49, 53), ("I", 55, 56), ("J", 58, 63), ("K", 64, 66), ("L", 68, 68),
+                ("M", 69, 75), ("N", 77, 82), ("O", 84, 84), ("P", 85, 85), ("Q", 86, 88), ("R", 90, 93),
+                ("S", 94, 96), ("T", 97, 98), ("U", 99, 99)]
+
+
+def section_naf(division):
+    """Section NAF (lettre A à U) à partir de la division (2 chiffres) ; manquant si inconnue."""
+    num = pd.to_numeric(division, errors="coerce")
+    section = pd.Series(np.nan, index=division.index, dtype=object)
+    for lettre, debut, fin in SECTIONS_NAF:
+        section[(num >= debut) & (num <= fin)] = lettre
+    return section
+
+
+def classes_imposees(x, y, hautes):
+    """Règle numérique à bornes fixées par l'analyste (exception documentée, sans fusion).
+
+    `hautes` : bornes hautes des classes ]a ; b] (la dernière classe va jusqu'à +inf).
+    Les manquants éventuels rejoignent la classe la plus risquée (prudence).
+    """
+    bornes = [-np.inf] + list(hautes) + [np.inf]
+    k = np.searchsorted(hautes, x.fillna(0), side="left")
+    groupes = []
+    for i in range(len(bornes) - 1):
+        dans = (k == i) & x.notna().to_numpy()
+        groupes.append({"n": int(dans.sum()), "d": float(y[dans].sum())})
+    noms = [f"]{bornes[i]:g} ; {bornes[i + 1]:g}]" for i in range(len(groupes))]
+    manquant = max(range(len(groupes)), key=lambda i: groupes[i]["d"] / max(groupes[i]["n"], 1))
+    regle = {"type": "num", "hautes": list(hautes), "manquant": manquant, "sens": 0,
+             "traitement_manquants": "imposé"}
+    return _ordonner(regle, [{**g, "n": max(g["n"], 1)} for g in groupes], noms)
+
+
+# ---------------------------------------------------------------------------
+# Étape 10 : régression logistique, sélection pas à pas par ordre d'IV (cours 5.5)
+# ---------------------------------------------------------------------------
+SEUIL_P = 0.05     # niveau des tests (rapport de vraisemblance, Wald)
+VIF_MAX = 10       # colinéarité sévère
+
+
+def _rang(lib):
+    return int(lib.split(":")[0])
+
+
+def libelles_ordonnes(regle):
+    """Libellés distincts des classes d'une règle, de la classe 1 à la classe N."""
+    return sorted(set(regle["libelles"].values()), key=_rang)
+
+
+def fusionner_classes(regle, rang):
+    """Fusionne la classe `rang` avec la classe `rang - 1` (retour à la discrétisation, cours 5.5)."""
+    libs = libelles_ordonnes(regle)
+    cible, source = libs[rang - 2], libs[rang - 1]
+    nouveau = f"{rang - 1}: {cible.split(': ', 1)[1]} | {source.split(': ', 1)[1]}"
+    renomme = {}
+    for lib in libs:
+        if lib in (cible, source):
+            renomme[lib] = nouveau
+        elif _rang(lib) > rang:
+            renomme[lib] = f"{_rang(lib) - 1}: {lib.split(': ', 1)[1]}"
+        else:
+            renomme[lib] = lib
+    return {**regle, "libelles": {k: renomme[l] for k, l in regle["libelles"].items()}}
+
+
+def indicatrices(X, regles, variables):
+    """Une indicatrice par classe, sauf la classe 1 (la moins risquée), qui sert de référence.
+
+    Les colonnes sont construites à partir des règles (et non des données) : train,
+    validation et test ont exactement les mêmes colonnes. Nom : "variable=libellé".
+    """
+    colonnes = {}
+    for v in variables:
+        c = appliquer_classes(X[v], regles[v])
+        for lib in libelles_ordonnes(regles[v])[1:]:
+            colonnes[f"{v}={lib}"] = (c == lib).astype(float)
+    return pd.DataFrame(colonnes, index=X.index)
+
+
+def ajuster_lr(D, y):
+    """Régression logistique (statsmodels) avec constante."""
+    import statsmodels.api as sm
+    return sm.Logit(y.astype(float), sm.add_constant(D, has_constant="add")).fit(disp=0, maxiter=200)
+
+
+def gini_modele(res, D, y):
+    """Gini = 2 AUC - 1 des probabilités prédites par le modèle."""
+    import statsmodels.api as sm
+    p = res.predict(sm.add_constant(D, has_constant="add"))
+    return 2 * roc_auc_score(y, p) - 1
+
+
+def _vif_max(D, variables):
+    """VIF maximal des indicatrices de chaque variable."""
+    from statsmodels.stats.outliers_influence import variance_inflation_factor
+    import statsmodels.api as sm
+    M = sm.add_constant(D, has_constant="add")
+    vif = pd.Series([variance_inflation_factor(M.values, i) for i in range(1, M.shape[1])], index=D.columns)
+    return {v: vif[[c for c in D.columns if c.startswith(v + "=")]].max() for v in variables}
+
+
+def controles(res, D, variables):
+    """Contrôles du cours (5.5) sur chaque variable du modèle.
+
+    - chaque indicatrice significative (Wald, p < SEUIL_P ; équivaut à un IC 95 % de l'odds ratio excluant 1) ;
+    - coefficients strictement croissants de la classe 1 (0) à la classe N (cohérence avec l'ordre de risque) ;
+    - VIF des indicatrices < VIF_MAX.
+    Renvoie une liste de problèmes (variable, rang de la classe à fusionner ou None, texte).
+    """
+    problemes = []
+    vif = _vif_max(D, variables)
+    for v in variables:
+        cols = [c for c in D.columns if c.startswith(v + "=")]
+        betas = [0.0] + [res.params[c] for c in cols]
+        for k, c in enumerate(cols, start=2):
+            if res.pvalues[c] >= SEUIL_P:
+                problemes.append((v, k, f"{v} : classe {k} non significative (p = {res.pvalues[c]:.2f})"))
+                break
+        for k in range(2, len(betas) + 1):
+            if betas[k - 1] <= betas[k - 2]:
+                problemes.append((v, k, f"{v} : coefficients non croissants {np.round(betas, 2).tolist()}"))
+                break
+        if vif[v] >= VIF_MAX:
+            problemes.append((v, None, f"{v} : VIF {vif[v]:.1f}"))
+    return problemes
+
+
+def selection_pas_a_pas(X, y, X_valid, y_valid, regles, ordre):
+    """Sélection pas à pas par ordre de liaison (IV décroissant), cours 5.5.
+
+    Chaque candidate est ajoutée au modèle courant :
+    1. si le test du rapport de vraisemblance (modèle avec / sans) n'est pas significatif,
+       ou si l'ajustement ne converge pas : rejetée ;
+    2. si une classe de la candidate est non significative ou casse la croissance des
+       coefficients, elle est fusionnée avec sa voisine moins risquée et on réessaie
+       (retour à la discrétisation) ;
+    3. si l'ajout dégrade une variable déjà entrée (classe devenue non significative, coefficients
+       plus croissants), la candidate est redondante avec elle : rejetée ; de même si le
+       problème ne peut pas se régler par fusion (VIF, candidate déjà à 2 classes).
+    Le Gini train et validation est noté à chaque entrée.
+    Renvoie (variables retenues, historique, règles du modèle avec les fusions).
+    """
+    import warnings
+    from scipy.stats import chi2
+    regles = dict(regles)
+    retenues, historique = [], []
+    res0 = ajuster_lr(pd.DataFrame(index=X.index), y)  # modèle constant
+    for v in ordre:
+        essai, fusions, motif = dict(regles), [], None
+        while True:
+            D = indicatrices(X, essai, retenues + [v])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    res = ajuster_lr(D, y)
+                except Exception as e:  # matrice singulière
+                    motif = f"ajustement impossible ({type(e).__name__})"
+                    break
+            if not res.mle_retvals.get("converged", True):
+                motif = "l'ajustement ne converge pas"
+                break
+            # test emboîté : même modèle, mêmes fusions, avec / sans la candidate
+            D_sans = indicatrices(X, essai, retenues)
+            res_sans = ajuster_lr(D_sans, y) if retenues else res0
+            p_lr = chi2.sf(2 * (res.llf - res_sans.llf), D.shape[1] - D_sans.shape[1])
+            if p_lr >= SEUIL_P:
+                motif = f"rapport de vraisemblance non significatif (p = {p_lr:.3f})"
+                break
+            problemes = controles(res, D, retenues + [v])
+            if not problemes:
+                break
+            fusionnables = [(w, k) for (w, k, t) in problemes
+                            if w == v and k is not None and len(libelles_ordonnes(essai[w])) > 2]
+            if len(fusionnables) < len(problemes):  # problème sur une variable déjà entrée : redondance
+                motif = " ; ".join(t for (_, _, t) in problemes)
+                break
+            w, k = fusionnables[0]
+            fusions.append(f"{w} {k - 1}+{k}")
+            essai[w] = fusionner_classes(essai[w], k)
+        if motif:
+            historique.append({"variable": v, "decision": "rejetée", "motif": motif})
+            continue
+        regles = essai
+        retenues = retenues + [v]
+        Dv = indicatrices(X_valid, regles, retenues)
+        historique.append({"variable": v, "decision": "entrée",
+                           "motif": ("fusion " + ", ".join(fusions)) if fusions else "",
+                           "nb_classes": len(libelles_ordonnes(regles[v])), "nb_variables": len(retenues),
+                           "gini_train": gini_modele(res, D, y), "gini_valid": gini_modele(res, Dv, y_valid)})
+    hist = pd.DataFrame(historique).set_index("variable").round(4)
+    return retenues, hist, regles
+
+
+def table_coefficients(res):
+    """Coefficients, odds ratios et IC 95 % du modèle."""
+    ic = res.conf_int()
+    return pd.DataFrame({"beta": res.params, "OR": np.exp(res.params), "OR_bas": np.exp(ic[0]),
+                         "OR_haut": np.exp(ic[1]), "p_valeur": res.pvalues}).round(4)
+
+
+# ---------------------------------------------------------------------------
+# Étape 11 : grille de score par normalisation des coefficients (cours 6.3)
+# ---------------------------------------------------------------------------
+def grille_score(modele, regles, variables, X):
+    """Grille 0-1000 : SC(j, k) = 1000 x (R_j - beta_jk) / somme des R_v, R_j = max_k beta_jk.
+
+    La classe la moins risquée de chaque variable (beta = 0) donne R_j / somme des R x 1000 points,
+    la plus risquée 0 point. Renvoie (grille, contributions) :
+    - grille : variable, classe, beta, points, part de la population (X) ;
+    - contributions : CTR_j = max points / 10 (part de l'échelle, somme 100) et
+      q_j = sigma_j / somme des sigma (part de la dispersion réelle du score).
+    """
+    lignes, etendue = [], {}
+    for v in variables:
+        libs = libelles_ordonnes(regles[v])
+        betas = [0.0] + [modele.params[f"{v}={lib}"] for lib in libs[1:]]
+        etendue[v] = max(betas)
+        parts = appliquer_classes(X[v], regles[v]).value_counts(normalize=True)
+        for lib, b in zip(libs, betas):
+            lignes.append({"variable": v, "classe": lib, "beta": b, "part_%": 100 * parts.get(lib, 0.0)})
+    grille = pd.DataFrame(lignes)
+    total = sum(etendue.values())
+    grille["points"] = 1000 * (grille["variable"].map(etendue) - grille["beta"]) / total
+    contrib = {}
+    for v, g in grille.groupby("variable", sort=False):
+        p = g["part_%"] / 100
+        moyenne = (p * g["points"]).sum()
+        contrib[v] = {"CTR": g["points"].max() / 10, "sigma": np.sqrt((p * (g["points"] - moyenne) ** 2).sum())}
+    contributions = pd.DataFrame(contrib).T
+    contributions["q_%"] = 100 * contributions["sigma"] / contributions["sigma"].sum()
+    return grille.round(3), contributions[["CTR", "q_%"]].round(1)
+
+
+def appliquer_grille(X, regles, grille, arrondi=False):
+    """Score en points de chaque client : somme des points de ses classes (1000 = le moins risqué)."""
+    score = pd.Series(0.0, index=X.index)
+    for v, g in grille.groupby("variable", sort=False):
+        pts = dict(zip(g["classe"], g["points"].round() if arrondi else g["points"]))
+        score += appliquer_classes(X[v], regles[v]).map(pts)
+    return score
+
+
+def gini_score(score, y):
+    """Gini d'un score en points (un score élevé = un client peu risqué)."""
+    return 2 * roc_auc_score(y, -score) - 1
+
+
+# ---------------------------------------------------------------------------
+# Étape 12 : modèle challenger (gradient boosting XGBoost) et explicabilité
+# ---------------------------------------------------------------------------
+def preparer_xgb(X):
+    """Variables brutes pour XGBoost : numériques telles quelles, qualitatives en catégories.
+
+    Pas de discrétisation ni d'imputation : les arbres gèrent les manquants nativement.
+    """
+    X = X.copy()
+    for c in X.columns:
+        if not pd.api.types.is_numeric_dtype(X[c]):
+            X[c] = X[c].astype("category")
+    return X
+
+
+def regler_xgb(X, y, X_valid, y_valid, grille=None, graine=GRAINE):
+    """Règle XGBoost sur la validation : petite grille d'hyperparamètres, arrêt précoce sur l'AUC.
+
+    Pour chaque combinaison, le nombre d'arbres est choisi par arrêt précoce (50 arbres sans
+    progrès de l'AUC de validation). Renvoie (meilleur modèle, tableau des essais).
+    """
+    from xgboost import XGBClassifier
+    from itertools import product
+    grille = grille or {"max_depth": [2, 3, 4], "min_child_weight": [5, 20], "learning_rate": [0.05]}
+    cles = list(grille)
+    essais, meilleur, meilleur_gini = [], None, -1
+    for valeurs in product(*grille.values()):
+        params = dict(zip(cles, valeurs))
+        m = XGBClassifier(n_estimators=2000, subsample=0.8, colsample_bytree=0.8, eval_metric="auc",
+                          early_stopping_rounds=50, enable_categorical=True, tree_method="hist",
+                          random_state=graine, **params)
+        m.fit(X, y, eval_set=[(X_valid, y_valid)], verbose=False)
+        g_tr = 2 * roc_auc_score(y, m.predict_proba(X)[:, 1]) - 1
+        g_va = 2 * roc_auc_score(y_valid, m.predict_proba(X_valid)[:, 1]) - 1
+        essais.append({**params, "nb_arbres": m.best_iteration + 1, "gini_train": g_tr, "gini_valid": g_va})
+        if g_va > meilleur_gini:
+            meilleur, meilleur_gini = m, g_va
+    return meilleur, pd.DataFrame(essais).round(4).sort_values("gini_valid", ascending=False)
+
+
+def shap_xgb(modele, X):
+    """Valeurs SHAP exactes (TreeSHAP natif de XGBoost) : une colonne par variable, en logit."""
+    from xgboost import DMatrix
+    contrib = modele.get_booster().predict(DMatrix(X, enable_categorical=True), pred_contribs=True,
+                                           iteration_range=(0, modele.best_iteration + 1))
+    return pd.DataFrame(contrib[:, :-1], index=X.index, columns=X.columns)  # dernière colonne = constante
+
+
+def importance_shap(shap, X, n=15):
+    """Importance globale (moyenne des |SHAP|) et sens de l'effet (rho de Spearman valeur / SHAP)."""
+    imp = shap.abs().mean().sort_values(ascending=False).head(n)
+    sens = {}
+    for c in imp.index:
+        if pd.api.types.is_numeric_dtype(X[c]):
+            ok = X[c].notna()
+            r = pd.Series(X.loc[ok, c].to_numpy()).corr(pd.Series(shap.loc[ok, c].to_numpy()), method="spearman")
+            sens[c] = "le risque monte avec la variable" if r > 0.3 else ("le risque baisse avec la variable" if r < -0.3 else "non monotone")
+        else:
+            sens[c] = "qualitative"
+    return pd.DataFrame({"moy_abs_shap": imp.round(4), "part_%": (100 * imp / shap.abs().mean().sum()).round(1),
+                         "sens": pd.Series(sens)})
+
+
+def importance_permutation(modele, X, y, n_repetitions=5, graine=GRAINE):
+    """MDA : perte de Gini quand on mélange une variable (sur la validation)."""
+    from sklearn.inspection import permutation_importance
+    r = permutation_importance(modele, X, y, scoring="roc_auc", n_repeats=n_repetitions, random_state=graine)
+    return pd.Series(2 * r.importances_mean, index=X.columns).sort_values(ascending=False).round(4)
+
+
+def shap_lr_vs_grille(modele, regles, variables, X, grille):
+    """Pour la LR, la valeur SHAP d'une variable est beta_jk - moyenne des beta : une fonction affine
+    des points de la grille. Renvoie la corrélation SHAP / points par variable (attendue : -1)."""
+    D = indicatrices(X, regles, variables)
+    points = {}
+    for v, g in grille.groupby("variable", sort=False):
+        points[v] = appliquer_classes(X[v], regles[v]).map(dict(zip(g["classe"], g["points"])))
+    out = {}
+    for v in variables:
+        cols = [c for c in D.columns if c.startswith(v + "=")]
+        contrib = (D[cols] * modele.params[cols]).sum(axis=1)
+        shap_v = contrib - contrib.mean()
+        out[v] = np.corrcoef(shap_v, points[v])[0, 1]
+    return pd.Series(out).round(4)
+
+
+# ---------------------------------------------------------------------------
+# Étape 13 : classes homogènes de risque (CHR), cours chapitre 7
+# ---------------------------------------------------------------------------
+Z_95 = 1.959964
+
+
+def _ecart_relatif(g1, g2):
+    """Écart relatif R = tau2 / tau1 - 1 entre deux classes voisines et borne basse de son IC 95 %
+    (méthode delta, classes indépendantes, cours 7.2.1)."""
+    t1, t2 = g1["d"] / g1["n"], g2["d"] / g2["n"]
+    if t1 == 0:
+        return np.inf, np.inf
+    r = t2 / t1 - 1
+    var = (t2 / t1) ** 2 * ((1 - t2) / (g2["n"] * t2) + (1 - t1) / (g1["n"] * t1)) if t2 > 0 else np.inf
+    return r, r - Z_95 * np.sqrt(var)
+
+
+def construire_chr(score, y, n_fin=20, seuil=ECART_MIN, borne_ic=True):
+    """Bornes des CHR apprises sur le train (cours 7.1 à 7.4).
+
+    1. Découpage fin : n_fin quantiles du score, chaque borne placée au milieu entre deux valeurs
+       distinctes du score (jamais au milieu d'un palier : deux clients de même score restent ensemble).
+    2. Fusion de classes voisines tant que : volume >= VOLUME_MIN et défauts >= DEFAUTS_MIN ;
+       taux de défaut strictement croissant de la CHR 1 (meilleurs scores) à la dernière ;
+       écart relatif R >= seuil ; si borne_ic, borne basse de l'IC 95 % de R >= seuil.
+    Renvoie les bornes (croissantes) : CHR 1 = scores au-dessus de la plus haute borne.
+    """
+    valeurs = np.sort(score.unique())
+    coupures = set()
+    for q in np.linspace(0, 1, n_fin + 1)[1:-1]:
+        s = score.quantile(q)
+        au_dessus = valeurs[valeurs > s]
+        if len(au_dessus):
+            coupures.add((s + au_dessus[0]) / 2)
+    coupures = sorted(coupures)
+    idx = np.searchsorted(coupures, score, side="right")
+    # groupes du meilleur score (CHR 1) au plus mauvais ; "bas" = borne basse de score du groupe
+    groupes = []
+    for k in range(len(coupures), -1, -1):
+        dans = idx == k
+        if dans.sum():
+            groupes.append({"n": int(dans.sum()), "d": float(y[dans].sum()),
+                            "bas": coupures[k - 1] if k > 0 else -np.inf})
+    n_total = len(score)
+
+    def fusion(i):  # fusionne i et i+1 (i+1 a les scores plus bas)
+        a, b = groupes[i], groupes[i + 1]
+        groupes[i:i + 2] = [{"n": a["n"] + b["n"], "d": a["d"] + b["d"], "bas": b["bas"]}]
+
+    while len(groupes) > 1:
+        taux = [g["d"] / g["n"] for g in groupes]
+        petits = [i for i, g in enumerate(groupes) if g["n"] / n_total < VOLUME_MIN or g["d"] < DEFAUTS_MIN]
+        if petits:
+            i = min(petits, key=lambda k: groupes[k]["d"])
+            voisins = [j for j in (i - 1, i + 1) if 0 <= j < len(groupes)]
+            j = min(voisins, key=lambda k: abs(taux[k] - taux[i]))
+            fusion(min(i, j))
+            continue
+        non_monotones = [i for i in range(len(groupes) - 1) if taux[i + 1] <= taux[i]]
+        if non_monotones:
+            fusion(min(non_monotones, key=lambda k: taux[k] - taux[k + 1]))
+            continue
+        ecarts = [_ecart_relatif(groupes[i], groupes[i + 1]) for i in range(len(groupes) - 1)]
+        critere = [e[1] if borne_ic else e[0] for e in ecarts]
+        faibles = [i for i, c in enumerate(critere) if c < seuil]
+        if faibles:
+            fusion(min(faibles, key=lambda k: critere[k]))
+            continue
+        break
+    return sorted(g["bas"] for g in groupes[:-1])
+
+
+def appliquer_chr(score, bornes):
+    """CHR de chaque client (1 = scores les plus hauts = moins risqué), bornes figées sur le train."""
+    return pd.Series(len(bornes) + 1 - np.searchsorted(bornes, score, side="right"), index=score.index)
+
+
+def table_chr(chr_, y, bornes=None):
+    """Effectif, part, défauts, taux de défaut, écart relatif avec la CHR précédente et borne basse de son IC."""
+    t = y.groupby(chr_).agg(effectif="size", defauts="sum")
+    t["part_%"] = 100 * t["effectif"] / t["effectif"].sum()
+    t["taux_%"] = 100 * t["defauts"] / t["effectif"]
+    r, bas = [np.nan], [np.nan]
+    for k in range(1, len(t)):
+        g1 = {"n": t["effectif"].iloc[k - 1], "d": t["defauts"].iloc[k - 1]}
+        g2 = {"n": t["effectif"].iloc[k], "d": t["defauts"].iloc[k]}
+        e = _ecart_relatif(g1, g2)
+        r.append(100 * e[0]); bas.append(100 * e[1])
+    t["ecart_%"], t["ic_bas_%"] = r, bas
+    if bornes is not None:
+        hautes = [np.inf] + sorted(bornes, reverse=True)
+        t.insert(0, "score", [f"]{hautes[k + 1] if k + 1 < len(hautes) else -np.inf:.0f} ; {hautes[k]:.0f}]"
+                              for k in range(len(t))])
+    t.index.name = "CHR"
+    return t.round(2)
+
+
+def chr_par_mois(chr_, y, mois):
+    """Taux de défaut (%) et part (%) de chaque CHR par mois ; nombre de croisements (ordre non respecté)."""
+    taux = (100 * y.groupby([chr_, mois]).mean()).unstack().round(2)
+    parts = (100 * pd.crosstab(chr_, mois, normalize="columns")).round(1)
+    croisements = {m: int((taux[m].dropna().diff() < 0).sum()) for m in taux.columns}
+    return taux, parts, pd.Series(croisements, name="croisements")
+
+
+def gini_chr(chr_, y):
+    """Gini des CHR (numéro de classe comme score de risque)."""
+    return 2 * roc_auc_score(y, chr_) - 1
+
+
+def homogeneite_chr(chr_, y, groupe):
+    """Homogénéité intra-CHR selon une variable exogène à 2 groupes (cours 7.3) :
+    taux de défaut de chaque groupe, test de Welch et h de Cohen (< 0,2 : effet négligeable)."""
+    from scipy.stats import ttest_ind
+    lignes = []
+    for k in sorted(chr_.unique()):
+        dans = chr_ == k
+        a, b = [y[dans & (groupe == g)] for g in sorted(groupe.dropna().unique())[:2]]
+        if len(a) < MIN_EFFECTIF or len(b) < MIN_EFFECTIF:
+            continue
+        p = ttest_ind(a, b, equal_var=False).pvalue if (a.var() > 0 or b.var() > 0) else 1.0
+        h = 2 * np.arcsin(np.sqrt(a.mean())) - 2 * np.arcsin(np.sqrt(b.mean()))
+        lignes.append({"CHR": k, "effectif_a": len(a), "taux_a_%": 100 * a.mean(), "effectif_b": len(b),
+                       "taux_b_%": 100 * b.mean(), "p_welch": p, "h_cohen": abs(h)})
+    return pd.DataFrame(lignes).set_index("CHR").round(3)
+
+
+# ---------------------------------------------------------------------------
+# Étape 14 : calibrage (cours, chapitre 8)
+# ---------------------------------------------------------------------------
+def wilson(d, n, alpha=0.05):
+    """Intervalle de confiance de Wilson d'une proportion d / n (reste dans [0, 1] même à PD faible)."""
+    from statsmodels.stats.proportion import proportion_confint
+    return proportion_confint(d, n, alpha=alpha, method="wilson")
+
+
+def calibrer(chr_, y, mois, moc_b=0.20, moc_c=0.10):
+    """Table CHR -> PD calibrée (LRA) -> MOC -> PD réglementaire, en %.
+
+    - PD LRA = moyenne des taux de défaut mensuels de la CHR (chaque mois pèse autant, cours 8.4) ;
+    - IC de Wilson à 95 % sur l'ensemble des observations de la CHR ;
+    - MOC A (statistique) = borne haute de Wilson - PD LRA ;
+    - MOC B (limites connues) = moc_b x PD LRA ; MOC C (incertitudes futures) = moc_c x PD LRA ;
+    - PD réglementaire = PD LRA + MOC A + MOC B + MOC C (somme, pratique conservatrice, cours 8.7.2).
+    """
+    taux_mois = y.groupby([chr_, mois]).mean().unstack()
+    lignes = []
+    for k in sorted(chr_.unique()):
+        n, d = int((chr_ == k).sum()), int(y[chr_ == k].sum())
+        lra = taux_mois.loc[k].dropna().mean()
+        bas, haut = wilson(d, n)
+        a, b, c = max(0.0, haut - lra), moc_b * lra, moc_c * lra
+        lignes.append({"CHR": k, "effectif": n, "defauts": d, "taux_global": d / n, "PD_LRA": lra,
+                       "wilson_bas": bas, "wilson_haut": haut, "MOC_A": a, "MOC_B": b, "MOC_C": c,
+                       "PD_reg": lra + a + b + c})
+    t = pd.DataFrame(lignes).set_index("CHR")
+    cols = [c for c in t.columns if c not in ("effectif", "defauts")]
+    t[cols] = 100 * t[cols]
+    return t.round(3)
+
+
+def verifier_calibrage(chr_, y, table):
+    """Compare, classe par classe, la PD calibrée au taux observé sur un autre échantillon (en %).
+
+    La PD est jugée compatible si elle tombe dans l'IC de Wilson du taux observé. Score de Brier
+    du modèle calibré et défauts attendus contre observés.
+    """
+    pd_k = chr_.map(table["PD_LRA"] / 100)
+    lignes = []
+    for k in table.index:
+        dans = chr_ == k
+        n, d = int(dans.sum()), int(y[dans].sum())
+        if n == 0:
+            continue
+        bas, haut = wilson(d, n)
+        lignes.append({"CHR": k, "effectif": n, "defauts": d, "defauts_attendus": n * table.loc[k, "PD_LRA"] / 100,
+                       "taux_observe_%": 100 * d / n, "PD_LRA_%": table.loc[k, "PD_LRA"],
+                       "wilson_bas_%": 100 * bas, "wilson_haut_%": 100 * haut,
+                       "compatible": bool(bas <= table.loc[k, "PD_LRA"] / 100 <= haut)})
+    t = pd.DataFrame(lignes).set_index("CHR").round(3)
+    brier = float(((pd_k - y) ** 2).mean())
+    return t, round(brier, 5)
