@@ -914,3 +914,320 @@ def table_coefficients(res):
     ic = res.conf_int()
     return pd.DataFrame({"beta": res.params, "OR": np.exp(res.params), "OR_bas": np.exp(ic[0]),
                          "OR_haut": np.exp(ic[1]), "p_valeur": res.pvalues}).round(4)
+
+
+# ---------------------------------------------------------------------------
+# Étape 11 : grille de score par normalisation des coefficients (cours 6.3)
+# ---------------------------------------------------------------------------
+def grille_score(modele, regles, variables, X):
+    """Grille 0-1000 : SC(j, k) = 1000 x (R_j - beta_jk) / somme des R_v, R_j = max_k beta_jk.
+
+    La classe la moins risquée de chaque variable (beta = 0) donne R_j / somme des R x 1000 points,
+    la plus risquée 0 point. Renvoie (grille, contributions) :
+    - grille : variable, classe, beta, points, part de la population (X) ;
+    - contributions : CTR_j = max points / 10 (part de l'échelle, somme 100) et
+      q_j = sigma_j / somme des sigma (part de la dispersion réelle du score).
+    """
+    lignes, etendue = [], {}
+    for v in variables:
+        libs = libelles_ordonnes(regles[v])
+        betas = [0.0] + [modele.params[f"{v}={lib}"] for lib in libs[1:]]
+        etendue[v] = max(betas)
+        parts = appliquer_classes(X[v], regles[v]).value_counts(normalize=True)
+        for lib, b in zip(libs, betas):
+            lignes.append({"variable": v, "classe": lib, "beta": b, "part_%": 100 * parts.get(lib, 0.0)})
+    grille = pd.DataFrame(lignes)
+    total = sum(etendue.values())
+    grille["points"] = 1000 * (grille["variable"].map(etendue) - grille["beta"]) / total
+    contrib = {}
+    for v, g in grille.groupby("variable", sort=False):
+        p = g["part_%"] / 100
+        moyenne = (p * g["points"]).sum()
+        contrib[v] = {"CTR": g["points"].max() / 10, "sigma": np.sqrt((p * (g["points"] - moyenne) ** 2).sum())}
+    contributions = pd.DataFrame(contrib).T
+    contributions["q_%"] = 100 * contributions["sigma"] / contributions["sigma"].sum()
+    return grille.round(3), contributions[["CTR", "q_%"]].round(1)
+
+
+def appliquer_grille(X, regles, grille, arrondi=False):
+    """Score en points de chaque client : somme des points de ses classes (1000 = le moins risqué)."""
+    score = pd.Series(0.0, index=X.index)
+    for v, g in grille.groupby("variable", sort=False):
+        pts = dict(zip(g["classe"], g["points"].round() if arrondi else g["points"]))
+        score += appliquer_classes(X[v], regles[v]).map(pts)
+    return score
+
+
+def gini_score(score, y):
+    """Gini d'un score en points (un score élevé = un client peu risqué)."""
+    return 2 * roc_auc_score(y, -score) - 1
+
+
+# ---------------------------------------------------------------------------
+# Étape 12 : modèle challenger (gradient boosting XGBoost) et explicabilité
+# ---------------------------------------------------------------------------
+def preparer_xgb(X):
+    """Variables brutes pour XGBoost : numériques telles quelles, qualitatives en catégories.
+
+    Pas de discrétisation ni d'imputation : les arbres gèrent les manquants nativement.
+    """
+    X = X.copy()
+    for c in X.columns:
+        if not pd.api.types.is_numeric_dtype(X[c]):
+            X[c] = X[c].astype("category")
+    return X
+
+
+def regler_xgb(X, y, X_valid, y_valid, grille=None, graine=GRAINE):
+    """Règle XGBoost sur la validation : petite grille d'hyperparamètres, arrêt précoce sur l'AUC.
+
+    Pour chaque combinaison, le nombre d'arbres est choisi par arrêt précoce (50 arbres sans
+    progrès de l'AUC de validation). Renvoie (meilleur modèle, tableau des essais).
+    """
+    from xgboost import XGBClassifier
+    from itertools import product
+    grille = grille or {"max_depth": [2, 3, 4], "min_child_weight": [5, 20], "learning_rate": [0.05]}
+    cles = list(grille)
+    essais, meilleur, meilleur_gini = [], None, -1
+    for valeurs in product(*grille.values()):
+        params = dict(zip(cles, valeurs))
+        m = XGBClassifier(n_estimators=2000, subsample=0.8, colsample_bytree=0.8, eval_metric="auc",
+                          early_stopping_rounds=50, enable_categorical=True, tree_method="hist",
+                          random_state=graine, **params)
+        m.fit(X, y, eval_set=[(X_valid, y_valid)], verbose=False)
+        g_tr = 2 * roc_auc_score(y, m.predict_proba(X)[:, 1]) - 1
+        g_va = 2 * roc_auc_score(y_valid, m.predict_proba(X_valid)[:, 1]) - 1
+        essais.append({**params, "nb_arbres": m.best_iteration + 1, "gini_train": g_tr, "gini_valid": g_va})
+        if g_va > meilleur_gini:
+            meilleur, meilleur_gini = m, g_va
+    return meilleur, pd.DataFrame(essais).round(4).sort_values("gini_valid", ascending=False)
+
+
+def shap_xgb(modele, X):
+    """Valeurs SHAP exactes (TreeSHAP natif de XGBoost) : une colonne par variable, en logit."""
+    from xgboost import DMatrix
+    contrib = modele.get_booster().predict(DMatrix(X, enable_categorical=True), pred_contribs=True,
+                                           iteration_range=(0, modele.best_iteration + 1))
+    return pd.DataFrame(contrib[:, :-1], index=X.index, columns=X.columns)  # dernière colonne = constante
+
+
+def importance_shap(shap, X, n=15):
+    """Importance globale (moyenne des |SHAP|) et sens de l'effet (rho de Spearman valeur / SHAP)."""
+    imp = shap.abs().mean().sort_values(ascending=False).head(n)
+    sens = {}
+    for c in imp.index:
+        if pd.api.types.is_numeric_dtype(X[c]):
+            ok = X[c].notna()
+            r = pd.Series(X.loc[ok, c].to_numpy()).corr(pd.Series(shap.loc[ok, c].to_numpy()), method="spearman")
+            sens[c] = "le risque monte avec la variable" if r > 0.3 else ("le risque baisse avec la variable" if r < -0.3 else "non monotone")
+        else:
+            sens[c] = "qualitative"
+    return pd.DataFrame({"moy_abs_shap": imp.round(4), "part_%": (100 * imp / shap.abs().mean().sum()).round(1),
+                         "sens": pd.Series(sens)})
+
+
+def importance_permutation(modele, X, y, n_repetitions=5, graine=GRAINE):
+    """MDA : perte de Gini quand on mélange une variable (sur la validation)."""
+    from sklearn.inspection import permutation_importance
+    r = permutation_importance(modele, X, y, scoring="roc_auc", n_repeats=n_repetitions, random_state=graine)
+    return pd.Series(2 * r.importances_mean, index=X.columns).sort_values(ascending=False).round(4)
+
+
+def shap_lr_vs_grille(modele, regles, variables, X, grille):
+    """Pour la LR, la valeur SHAP d'une variable est beta_jk - moyenne des beta : une fonction affine
+    des points de la grille. Renvoie la corrélation SHAP / points par variable (attendue : -1)."""
+    D = indicatrices(X, regles, variables)
+    points = {}
+    for v, g in grille.groupby("variable", sort=False):
+        points[v] = appliquer_classes(X[v], regles[v]).map(dict(zip(g["classe"], g["points"])))
+    out = {}
+    for v in variables:
+        cols = [c for c in D.columns if c.startswith(v + "=")]
+        contrib = (D[cols] * modele.params[cols]).sum(axis=1)
+        shap_v = contrib - contrib.mean()
+        out[v] = np.corrcoef(shap_v, points[v])[0, 1]
+    return pd.Series(out).round(4)
+
+
+# ---------------------------------------------------------------------------
+# Étape 13 : classes homogènes de risque (CHR), cours chapitre 7
+# ---------------------------------------------------------------------------
+Z_95 = 1.959964
+
+
+def _ecart_relatif(g1, g2):
+    """Écart relatif R = tau2 / tau1 - 1 entre deux classes voisines et borne basse de son IC 95 %
+    (méthode delta, classes indépendantes, cours 7.2.1)."""
+    t1, t2 = g1["d"] / g1["n"], g2["d"] / g2["n"]
+    if t1 == 0:
+        return np.inf, np.inf
+    r = t2 / t1 - 1
+    var = (t2 / t1) ** 2 * ((1 - t2) / (g2["n"] * t2) + (1 - t1) / (g1["n"] * t1)) if t2 > 0 else np.inf
+    return r, r - Z_95 * np.sqrt(var)
+
+
+def construire_chr(score, y, n_fin=20, seuil=ECART_MIN, borne_ic=True):
+    """Bornes des CHR apprises sur le train (cours 7.1 à 7.4).
+
+    1. Découpage fin : n_fin quantiles du score, chaque borne placée au milieu entre deux valeurs
+       distinctes du score (jamais au milieu d'un palier : deux clients de même score restent ensemble).
+    2. Fusion de classes voisines tant que : volume >= VOLUME_MIN et défauts >= DEFAUTS_MIN ;
+       taux de défaut strictement croissant de la CHR 1 (meilleurs scores) à la dernière ;
+       écart relatif R >= seuil ; si borne_ic, borne basse de l'IC 95 % de R >= seuil.
+    Renvoie les bornes (croissantes) : CHR 1 = scores au-dessus de la plus haute borne.
+    """
+    valeurs = np.sort(score.unique())
+    coupures = set()
+    for q in np.linspace(0, 1, n_fin + 1)[1:-1]:
+        s = score.quantile(q)
+        au_dessus = valeurs[valeurs > s]
+        if len(au_dessus):
+            coupures.add((s + au_dessus[0]) / 2)
+    coupures = sorted(coupures)
+    idx = np.searchsorted(coupures, score, side="right")
+    # groupes du meilleur score (CHR 1) au plus mauvais ; "bas" = borne basse de score du groupe
+    groupes = []
+    for k in range(len(coupures), -1, -1):
+        dans = idx == k
+        if dans.sum():
+            groupes.append({"n": int(dans.sum()), "d": float(y[dans].sum()),
+                            "bas": coupures[k - 1] if k > 0 else -np.inf})
+    n_total = len(score)
+
+    def fusion(i):  # fusionne i et i+1 (i+1 a les scores plus bas)
+        a, b = groupes[i], groupes[i + 1]
+        groupes[i:i + 2] = [{"n": a["n"] + b["n"], "d": a["d"] + b["d"], "bas": b["bas"]}]
+
+    while len(groupes) > 1:
+        taux = [g["d"] / g["n"] for g in groupes]
+        petits = [i for i, g in enumerate(groupes) if g["n"] / n_total < VOLUME_MIN or g["d"] < DEFAUTS_MIN]
+        if petits:
+            i = min(petits, key=lambda k: groupes[k]["d"])
+            voisins = [j for j in (i - 1, i + 1) if 0 <= j < len(groupes)]
+            j = min(voisins, key=lambda k: abs(taux[k] - taux[i]))
+            fusion(min(i, j))
+            continue
+        non_monotones = [i for i in range(len(groupes) - 1) if taux[i + 1] <= taux[i]]
+        if non_monotones:
+            fusion(min(non_monotones, key=lambda k: taux[k] - taux[k + 1]))
+            continue
+        ecarts = [_ecart_relatif(groupes[i], groupes[i + 1]) for i in range(len(groupes) - 1)]
+        critere = [e[1] if borne_ic else e[0] for e in ecarts]
+        faibles = [i for i, c in enumerate(critere) if c < seuil]
+        if faibles:
+            fusion(min(faibles, key=lambda k: critere[k]))
+            continue
+        break
+    return sorted(g["bas"] for g in groupes[:-1])
+
+
+def appliquer_chr(score, bornes):
+    """CHR de chaque client (1 = scores les plus hauts = moins risqué), bornes figées sur le train."""
+    return pd.Series(len(bornes) + 1 - np.searchsorted(bornes, score, side="right"), index=score.index)
+
+
+def table_chr(chr_, y, bornes=None):
+    """Effectif, part, défauts, taux de défaut, écart relatif avec la CHR précédente et borne basse de son IC."""
+    t = y.groupby(chr_).agg(effectif="size", defauts="sum")
+    t["part_%"] = 100 * t["effectif"] / t["effectif"].sum()
+    t["taux_%"] = 100 * t["defauts"] / t["effectif"]
+    r, bas = [np.nan], [np.nan]
+    for k in range(1, len(t)):
+        g1 = {"n": t["effectif"].iloc[k - 1], "d": t["defauts"].iloc[k - 1]}
+        g2 = {"n": t["effectif"].iloc[k], "d": t["defauts"].iloc[k]}
+        e = _ecart_relatif(g1, g2)
+        r.append(100 * e[0]); bas.append(100 * e[1])
+    t["ecart_%"], t["ic_bas_%"] = r, bas
+    if bornes is not None:
+        hautes = [np.inf] + sorted(bornes, reverse=True)
+        t.insert(0, "score", [f"]{hautes[k + 1] if k + 1 < len(hautes) else -np.inf:.0f} ; {hautes[k]:.0f}]"
+                              for k in range(len(t))])
+    t.index.name = "CHR"
+    return t.round(2)
+
+
+def chr_par_mois(chr_, y, mois):
+    """Taux de défaut (%) et part (%) de chaque CHR par mois ; nombre de croisements (ordre non respecté)."""
+    taux = (100 * y.groupby([chr_, mois]).mean()).unstack().round(2)
+    parts = (100 * pd.crosstab(chr_, mois, normalize="columns")).round(1)
+    croisements = {m: int((taux[m].dropna().diff() < 0).sum()) for m in taux.columns}
+    return taux, parts, pd.Series(croisements, name="croisements")
+
+
+def gini_chr(chr_, y):
+    """Gini des CHR (numéro de classe comme score de risque)."""
+    return 2 * roc_auc_score(y, chr_) - 1
+
+
+def homogeneite_chr(chr_, y, groupe):
+    """Homogénéité intra-CHR selon une variable exogène à 2 groupes (cours 7.3) :
+    taux de défaut de chaque groupe, test de Welch et h de Cohen (< 0,2 : effet négligeable)."""
+    from scipy.stats import ttest_ind
+    lignes = []
+    for k in sorted(chr_.unique()):
+        dans = chr_ == k
+        a, b = [y[dans & (groupe == g)] for g in sorted(groupe.dropna().unique())[:2]]
+        if len(a) < MIN_EFFECTIF or len(b) < MIN_EFFECTIF:
+            continue
+        p = ttest_ind(a, b, equal_var=False).pvalue if (a.var() > 0 or b.var() > 0) else 1.0
+        h = 2 * np.arcsin(np.sqrt(a.mean())) - 2 * np.arcsin(np.sqrt(b.mean()))
+        lignes.append({"CHR": k, "effectif_a": len(a), "taux_a_%": 100 * a.mean(), "effectif_b": len(b),
+                       "taux_b_%": 100 * b.mean(), "p_welch": p, "h_cohen": abs(h)})
+    return pd.DataFrame(lignes).set_index("CHR").round(3)
+
+
+# ---------------------------------------------------------------------------
+# Étape 14 : calibrage (cours, chapitre 8)
+# ---------------------------------------------------------------------------
+def wilson(d, n, alpha=0.05):
+    """Intervalle de confiance de Wilson d'une proportion d / n (reste dans [0, 1] même à PD faible)."""
+    from statsmodels.stats.proportion import proportion_confint
+    return proportion_confint(d, n, alpha=alpha, method="wilson")
+
+
+def calibrer(chr_, y, mois, moc_b=0.20, moc_c=0.10):
+    """Table CHR -> PD calibrée (LRA) -> MOC -> PD réglementaire, en %.
+
+    - PD LRA = moyenne des taux de défaut mensuels de la CHR (chaque mois pèse autant, cours 8.4) ;
+    - IC de Wilson à 95 % sur l'ensemble des observations de la CHR ;
+    - MOC A (statistique) = borne haute de Wilson - PD LRA ;
+    - MOC B (limites connues) = moc_b x PD LRA ; MOC C (incertitudes futures) = moc_c x PD LRA ;
+    - PD réglementaire = PD LRA + MOC A + MOC B + MOC C (somme, pratique conservatrice, cours 8.7.2).
+    """
+    taux_mois = y.groupby([chr_, mois]).mean().unstack()
+    lignes = []
+    for k in sorted(chr_.unique()):
+        n, d = int((chr_ == k).sum()), int(y[chr_ == k].sum())
+        lra = taux_mois.loc[k].dropna().mean()
+        bas, haut = wilson(d, n)
+        a, b, c = max(0.0, haut - lra), moc_b * lra, moc_c * lra
+        lignes.append({"CHR": k, "effectif": n, "defauts": d, "taux_global": d / n, "PD_LRA": lra,
+                       "wilson_bas": bas, "wilson_haut": haut, "MOC_A": a, "MOC_B": b, "MOC_C": c,
+                       "PD_reg": lra + a + b + c})
+    t = pd.DataFrame(lignes).set_index("CHR")
+    cols = [c for c in t.columns if c not in ("effectif", "defauts")]
+    t[cols] = 100 * t[cols]
+    return t.round(3)
+
+
+def verifier_calibrage(chr_, y, table):
+    """Compare, classe par classe, la PD calibrée au taux observé sur un autre échantillon (en %).
+
+    La PD est jugée compatible si elle tombe dans l'IC de Wilson du taux observé. Score de Brier
+    du modèle calibré et défauts attendus contre observés.
+    """
+    pd_k = chr_.map(table["PD_LRA"] / 100)
+    lignes = []
+    for k in table.index:
+        dans = chr_ == k
+        n, d = int(dans.sum()), int(y[dans].sum())
+        if n == 0:
+            continue
+        bas, haut = wilson(d, n)
+        lignes.append({"CHR": k, "effectif": n, "defauts": d, "defauts_attendus": n * table.loc[k, "PD_LRA"] / 100,
+                       "taux_observe_%": 100 * d / n, "PD_LRA_%": table.loc[k, "PD_LRA"],
+                       "wilson_bas_%": 100 * bas, "wilson_haut_%": 100 * haut,
+                       "compatible": bool(bas <= table.loc[k, "PD_LRA"] / 100 <= haut)})
+    t = pd.DataFrame(lignes).set_index("CHR").round(3)
+    brier = float(((pd_k - y) ** 2).mean())
+    return t, round(brier, 5)
