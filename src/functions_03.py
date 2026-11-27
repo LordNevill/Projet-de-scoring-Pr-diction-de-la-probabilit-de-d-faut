@@ -1231,3 +1231,85 @@ def verifier_calibrage(chr_, y, table):
     t = pd.DataFrame(lignes).set_index("CHR").round(3)
     brier = float(((pd_k - y) ** 2).mean())
     return t, round(brier, 5)
+
+
+# ---------------------------------------------------------------------------
+# Étape 15 : évaluation finale sur le test
+# ---------------------------------------------------------------------------
+def gini_ic(y, s):
+    """Gini et IC 95 % (erreur type de l'AUC de Hanley et McNeil, 1982) ; s = score de risque."""
+    a = roc_auc_score(y, s)
+    n1, n0 = int(y.sum()), int((1 - y).sum())
+    q1, q2 = a / (2 - a), 2 * a ** 2 / (1 + a)
+    se = np.sqrt((a * (1 - a) + (n1 - 1) * (q1 - a ** 2) + (n0 - 1) * (q2 - a ** 2)) / (n1 * n0))
+    return 2 * a - 1, 2 * (a - Z_95 * se) - 1, 2 * (a + Z_95 * se) - 1
+
+
+def metriques(y, scores):
+    """Discrimination de plusieurs scores de risque (plus haut = plus risqué), sans métrique à seuil.
+
+    Gini et IC 95 %, AUC, KS, lift du premier décile (10 % les plus risqués), AUC-PR rapportée au
+    taux de défaut (1 = pas mieux que le hasard).
+    """
+    from sklearn.metrics import roc_curve, average_precision_score
+    lignes = {}
+    for nom, s in scores.items():
+        g, bas, haut = gini_ic(y, s)
+        fpr, tpr, _ = roc_curve(y, s)
+        seuil = s.rank(pct=True, method="first") > 0.9
+        lignes[nom] = {"gini": g, "gini_bas": bas, "gini_haut": haut, "auc": (g + 1) / 2,
+                       "KS": np.max(tpr - fpr), "lift_decile_1": y[seuil].mean() / y.mean(),
+                       "auc_pr_sur_taux": average_precision_score(y, s) / y.mean()}
+    return pd.DataFrame(lignes).T.round(4)
+
+
+def delong(y, s1, s2):
+    """Test de DeLong d'égalité de deux AUC corrélées (mêmes clients) ; renvoie (écart de Gini, p-valeur)."""
+    from scipy.stats import norm
+    y = np.asarray(y)
+    pos, neg = y == 1, y == 0
+
+    def composantes(s):
+        s = np.asarray(s, dtype=float)
+        sp, sn = s[pos], s[neg]
+        # V10 : pour chaque défaut, part des non-défauts classés en dessous ; V01 : l'inverse
+        rang_n = np.sort(sn)
+        v10 = (np.searchsorted(rang_n, sp, "left") + np.searchsorted(rang_n, sp, "right")) / (2 * len(sn))
+        rang_p = np.sort(sp)
+        v01 = 1 - (np.searchsorted(rang_p, sn, "left") + np.searchsorted(rang_p, sn, "right")) / (2 * len(sp))
+        return v10.mean(), v10, v01
+
+    a1, v10_1, v01_1 = composantes(s1)
+    a2, v10_2, v01_2 = composantes(s2)
+    s10 = np.cov(np.vstack([v10_1, v10_2]))
+    s01 = np.cov(np.vstack([v01_1, v01_2]))
+    var = (s10[0, 0] + s10[1, 1] - 2 * s10[0, 1]) / pos.sum() + (s01[0, 0] + s01[1, 1] - 2 * s01[0, 1]) / neg.sum()
+    z = (a1 - a2) / np.sqrt(var)
+    return round(2 * (a1 - a2), 4), float(2 * norm.sf(abs(z)))
+
+
+def calibrage_test(chr_, y, table):
+    """Contrôles du calibrage sur un échantillon indépendant (cours 8.6), PD constante par CHR.
+
+    - Brier et décomposition de Murphy : Brier = fiabilité - résolution + incertitude
+      (fiabilité proche de 0 = PD justes ; résolution = capacité à séparer les risques) ;
+    - Hosmer-Lemeshow sur les CHR (échantillon externe : G degrés de liberté).
+    """
+    from scipy.stats import chi2
+    pd_k = table["PD_LRA"] / 100
+    p = chr_.map(pd_k)
+    obar = y.mean()
+    fiab = res = hl = 0.0
+    for k in table.index:
+        dans = chr_ == k
+        n = dans.sum()
+        if n == 0:
+            continue
+        o = y[dans].mean()
+        fiab += n / len(y) * (pd_k[k] - o) ** 2
+        res += n / len(y) * (o - obar) ** 2
+        hl += (y[dans].sum() - n * pd_k[k]) ** 2 / (n * pd_k[k] * (1 - pd_k[k]))
+    return pd.Series({"brier": ((p - y) ** 2).mean(), "fiabilite": fiab, "resolution": res,
+                      "incertitude": obar * (1 - obar), "brier_pd_constante": obar * (1 - obar),
+                      "HL": hl, "HL_p_valeur": chi2.sf(hl, len(table)),
+                      "defauts_attendus": float(p.sum()), "defauts_observes": int(y.sum())}).round(6)
