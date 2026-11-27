@@ -13,7 +13,7 @@ import statsmodels.api as sm
 from scipy.stats import binom, chi2, chi2_contingency, ks_2samp, ttest_ind
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -41,6 +41,9 @@ NOUVELLES = ["defaut_12m", "defaut_48m", "retard_max_12m", "retard_max_48m", "nb
              "tendance_retard", "tresorerie_en_mois_ca", "choc_activite", "poids_debits"]
 NOUVELLES_ENGAGEMENT = ["dette_sur_ca", "decouvert_en_mois_ca", "part_court_terme",
                         "part_sans_garantie", "a_un_pge"]
+
+# variables d'historique de défaut : le modèle en garde au moins une (voir stepwise_iv)
+HISTORIQUE_DEFAUT = ["mois_depuis_DATE_DERNIER_DFO", "defaut_48m", "defaut_12m"]
 
 
 # ---------------------------------------------------------------- 1. Découpage et préparation
@@ -174,10 +177,10 @@ def _codes(x, regle):
     return code.fillna(nb if regle["manquant"] == "seule" else regle["manquant"]).astype(int)
 
 
-def decouper_variable(x, y, n_fin=20, part_min=0.05, ecart_min=0.30, z=0.0, mois=None):
+def decouper_variable(x, y, n_fin=100, part_min=0.05, ecart_min=0.30, z=0.0, mois=None):
     """Discrétisation supervisée d'une variable (cours, chapitre 4.7).
 
-    1. Découpage fin : 20 quantiles (une classe par valeur s'il y en a peu). Une variable
+    1. Découpage fin : centiles (une classe par valeur s'il y en a peu). Une variable
        qualitative est d'abord remplacée par le taux de défaut de chaque modalité
        (modalités de moins de 1 % regroupées dans « autres »).
     2. Fusion de classes adjacentes tant qu'une classe pèse moins de part_min ou que
@@ -402,6 +405,8 @@ def stepwise_iv(d, regles_init, ordre, gain_min=0.005, fusions_max=3):
     dernière variable déjà retenue qui échoue (son effet a pu changer avec la nouvelle entrée).
     La variable est retenue si : test du rapport de vraisemblance significatif, toutes les
     variables du modèle passent les tests, et le Gini progresse d'au moins gain_min.
+    Exception : tant qu'aucune variable d'historique de défaut (HISTORIQUE_DEFAUT) n'est retenue,
+    la première qui passe le test LR et les tests est gardée même si son gain de Gini est faible.
     Renvoie les variables retenues, le journal et les règles mises à jour (si la variable est
     refusée, toutes les règles reviennent à leur état d'avant l'essai).
     """
@@ -428,17 +433,61 @@ def stepwise_iv(d, regles_init, ordre, gain_min=0.005, fusions_max=3):
         p_lr = chi2.sf(2 * (m.llf - m0.llf), classes[v].nunique() - 1)
         gini = 2 * roc_auc_score(y, m.predict(X)) - 1
         tests_ok = not echecs
-        retenue = p_lr < 0.05 and tests_ok and gini - gini_prec >= gain_min
+        forcee = v in HISTORIQUE_DEFAUT and not set(retenues) & set(HISTORIQUE_DEFAUT)
+        retenue = p_lr < 0.05 and tests_ok and (gini - gini_prec >= gain_min or forcee)
         journal.append({"variable": v, "nb_classes": classes[v].nunique(), "fusions": fusions,
                         "variables_fusionnees": ", ".join(fusionnees), "echecs_tests": ", ".join(echecs),
                         "gini": round(gini, 4), "gain_gini": round(gini - gini_prec, 4), "p_LR": p_lr,
-                        "AIC": round(m.aic, 1), "BIC": round(m.bic, 1), "tests_ok": tests_ok, "retenue": retenue})
+                        "AIC": round(m.aic, 1), "BIC": round(m.bic, 1), "tests_ok": tests_ok, "historique_force": forcee, "retenue": retenue})
         if retenue:
             retenues.append(v)
             gini_prec = gini
         else:
             regles, classes = regles_avant, classes_avant
     return retenues, pd.DataFrame(journal), regles
+
+
+def stepwise_auc_pr(d, regles, candidats, gain_min=0.002):
+    """Stepwise ascendant qui maximise l'AUC PR (précision moyenne) sur l'échantillon d.
+
+    À chaque étape, on essaie d'ajouter chaque variable candidate et on garde celle qui donne
+    la meilleure AUC PR, à condition que le test du rapport de vraisemblance soit significatif
+    et que toutes les variables du modèle passent les tests de `tests_variable`.
+    Arrêt quand le meilleur gain d'AUC PR est inférieur à gain_min. Si aucune variable
+    d'historique de défaut (HISTORIQUE_DEFAUT) n'est retenue, la meilleure qui passe les
+    tests est ajoutée à la fin. Renvoie les variables retenues et le journal des étapes.
+    """
+    y = d[CIBLE]
+    classes = classer(d, {v: regles[v] for v in candidats})
+    retenues, journal, ap_prec = [], [], y.mean()   # AUC PR sans variable = taux de défaut
+
+    def essayer(liste):
+        """AUC PR du modèle retenues + v, pour chaque v de la liste qui passe les tests."""
+        m0 = sm.Logit(y, indicatrices(classes, retenues) if retenues else np.ones(len(y))).fit(disp=0)
+        essais = {}
+        for v in liste:
+            m = sm.Logit(y, indicatrices(classes, retenues + [v])).fit(disp=0)
+            p_lr = chi2.sf(2 * (m.llf - m0.llf), classes[v].nunique() - 1)
+            if p_lr < 0.05 and all(all(tests_variable(m, w).values()) for w in retenues + [v]):
+                essais[v] = average_precision_score(y, m.predict())
+        return pd.Series(essais, dtype=float)
+
+    while True:
+        essais = essayer([v for v in candidats if v not in retenues])
+        if essais.empty or essais.max() - ap_prec < gain_min:
+            break
+        retenues.append(essais.idxmax())
+        journal.append({"variable": essais.idxmax(), "AUC_PR": round(essais.max(), 4),
+                        "gain": round(essais.max() - ap_prec, 4), "historique_force": False})
+        ap_prec = essais.max()
+
+    if not set(retenues) & set(HISTORIQUE_DEFAUT):
+        essais = essayer([v for v in candidats if v in HISTORIQUE_DEFAUT])
+        if not essais.empty:
+            retenues.append(essais.idxmax())
+            journal.append({"variable": essais.idxmax(), "AUC_PR": round(essais.max(), 4),
+                            "gain": round(essais.max() - ap_prec, 4), "historique_force": True})
+    return retenues, pd.DataFrame(journal)
 
 
 def contributions(classes, y, retenues):
@@ -474,7 +523,10 @@ def psi_temporel(d, variables, nb=10):
 
 
 def performances(y, risque):
-    """AUC, Gini (avec IC à 95 % de Hanley-McNeil) et KS ; `risque` croît avec le risque."""
+    """AUC, Gini (avec IC à 95 % de Hanley-McNeil), KS et AUC PR ; `risque` croît avec le risque.
+
+    AUC PR = précision moyenne ; un modèle au hasard obtient le taux de défaut.
+    """
     y, risque = np.asarray(y), np.asarray(risque)
     auc = roc_auc_score(y, risque)
     n1, n0 = y.sum(), len(y) - y.sum()
@@ -482,7 +534,8 @@ def performances(y, risque):
     e = 1.96 * np.sqrt((auc * (1 - auc) + (n1 - 1) * (q1 - auc ** 2) + (n0 - 1) * (q2 - auc ** 2)) / (n0 * n1))
     return {"AUC": round(auc, 4), "Gini": round(2 * auc - 1, 4),
             "Gini_IC95": (round(2 * (auc - e) - 1, 3), round(2 * (auc + e) - 1, 3)),
-            "KS": round(ks_2samp(risque[y == 1], risque[y == 0]).statistic, 4)}
+            "KS": round(ks_2samp(risque[y == 1], risque[y == 0]).statistic, 4),
+            "AUC_PR": round(average_precision_score(y, risque), 4)}
 
 
 def encoder_woe(classes, tables):
