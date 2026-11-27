@@ -329,6 +329,86 @@ def tableau_candidats(X, y, n_classes=5):
     return tab
 
 
+def valeur_dominante_par_mois(data, col):
+    """Valeur la plus fréquente d'une variable et sa part (%), pour chaque mois d'observation."""
+    lignes = {}
+    for mois, x in data.groupby(DATE)[col]:
+        dominante = x.mode().iloc[0]
+        lignes[mois] = {"valeur_dominante": dominante, "part_%": round(100 * (x == dominante).mean(), 1)}
+    return pd.DataFrame(lignes).T
+
+
+def paires_correlees(X, ivs, seuil=0.7):
+    """Paires de variables numériques d'une même famille avec |rho de Spearman| >= seuil.
+
+    `ivs` : tableau de tableau_candidats (colonnes IV et famille). Dans chaque paire,
+    var_1 est la plus forte en IV. La corrélation est calculée sur les lignes où les deux
+    variables sont renseignées (au moins MIN_EFFECTIF lignes). La sélection se fait sur
+    Spearman (rangs) ; Pearson (linéaire, sensible aux extrêmes) est donné à titre indicatif.
+    """
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    lignes = []
+    for fam, groupe in ivs.groupby("famille"):
+        cols = [v for v in groupe.index if pd.api.types.is_numeric_dtype(X[v])]
+        if len(cols) < 2:
+            continue
+        rho = X[cols].corr(method="spearman", min_periods=MIN_EFFECTIF)
+        pearson = X[cols].corr(method="pearson", min_periods=MIN_EFFECTIF)
+        for i, a in enumerate(cols):
+            for b in cols[i + 1:]:
+                r = rho.loc[a, b]
+                if abs(r) >= seuil:
+                    v1, v2 = (a, b) if ivs.loc[a, "IV"] >= ivs.loc[b, "IV"] else (b, a)
+                    lignes.append({"famille": fam, "var_1": v1, "IV_1": ivs.loc[v1, "IV"],
+                                   "var_2": v2, "IV_2": ivs.loc[v2, "IV"], "rho": round(r, 3),
+                                   "pearson": round(pearson.loc[a, b], 3)})
+    tab = pd.DataFrame(lignes, columns=["famille", "var_1", "IV_1", "var_2", "IV_2", "rho", "pearson"])
+    return tab.sort_values(["famille", "rho"], key=lambda c: c.abs() if c.name == "rho" else c,
+                           ascending=[True, False]).reset_index(drop=True)
+
+
+def tri_redondances(X, ivs, seuil=0.7, prioritaires=(), ecartees=None):
+    """Garde une variable par groupe de variables redondantes, famille par famille.
+
+    - `ecartees` : {variable: motif} écartées d'office avant le tri (décision documentée) ;
+    - variables qualitatives : gardées ici, traitées à part avec le V de Cramér ;
+    - variables numériques : dans chaque famille, parcourues dans l'ordre `prioritaires`
+      (stabilité) puis par IV décroissant ; une variable est gardée si son |rho de Spearman|
+      avec chaque variable déjà gardée de sa famille est < seuil, sinon écartée.
+    Renvoie un tableau variable / famille / IV / décision / motif.
+    """
+    ecartees = ecartees or {}
+    ivs = ivs.loc[ivs.index.intersection(X.columns)]
+    lignes = []
+    for fam, groupe in ivs.groupby("famille"):
+        numeriques = []
+        for v in groupe.index:
+            if v in ecartees:
+                lignes.append((v, fam, groupe.loc[v, "IV"], "écartée", ecartees[v]))
+            elif not pd.api.types.is_numeric_dtype(X[v]):
+                lignes.append((v, fam, groupe.loc[v, "IV"], "gardée", "qualitative (V de Cramér, 8.5)"))
+            else:
+                numeriques.append(v)
+        if not numeriques:
+            continue
+        rho = X[numeriques].corr(method="spearman", min_periods=MIN_EFFECTIF).abs()
+        par_iv = groupe.loc[numeriques, "IV"].sort_values(ascending=False).index
+        ordre = [v for v in prioritaires if v in numeriques] + [v for v in par_iv if v not in prioritaires]
+        gardees = []
+        for v in ordre:
+            proches = rho.loc[v, gardees][rho.loc[v, gardees] >= seuil] if gardees else pd.Series(dtype=float)
+            if proches.empty:
+                gardees.append(v)
+                motif = "prioritaire (stabilité)" if v in prioritaires else ""
+                lignes.append((v, fam, groupe.loc[v, "IV"], "gardée", motif))
+            else:
+                w = proches.idxmax()
+                lignes.append((v, fam, groupe.loc[v, "IV"], "écartée", f"liée à {w} (rho = {proches.max():.2f})"))
+    tab = pd.DataFrame(lignes, columns=["variable", "famille", "IV", "decision", "motif"]).set_index("variable")
+    tab["_ordre"] = (tab["decision"] == "écartée").astype(int)  # gardées d'abord
+    return tab.sort_values(["famille", "_ordre", "IV"], ascending=[True, True, False]).drop(columns="_ordre")
+
+
 def extremes(X):
     """Valeurs extrêmes des variables numériques : quantiles, négatifs, hors IQR."""
     num = X.select_dtypes(include="number")
