@@ -315,7 +315,7 @@ FAMILLES = [
                   "MVTAFF_", "CRTOC_TOK", "RATIO1_PRO", "CRTAD_IND_0042", "CRTAD_AG_NBECR", "NBECR_",
                   "RATIO_ECR", "MNT_HA102", "ecart_activite", "montant_par_ecriture"]),
     ("credit", ["NB_CCT", "TX_UTIL_CCT", "CRTAR_IND", "CRTPI_IND", "engagement", "nb_credit", "nb_PGE"]),
-    ("profil", ["ANCIENNETE_modif", "CODETAJUR", "naf_division", "nb_", "flag_"]),
+    ("profil", ["ANCIENNETE_modif", "CODETAJUR", "naf_division", "naf_section", "nb_", "flag_"]),
 ]
 
 
