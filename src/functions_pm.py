@@ -74,6 +74,20 @@ def decouper(df, graine=GRAINE):
     return train, valid, test, test_epure
 
 
+def charger_oot(avec_engagement, chemin="data/_01_99__ensai_pro_oot_final.sas7bdat.gz"):
+    """Base out of time du segment PM sans (segment 1) ou avec (segment 2) engagement.
+
+    Segments définis comme dans 00_import_segmentation. Passage par un csv pour avoir
+    exactement les mêmes types de colonnes que data/segment_1.csv et data/segment_2.csv.
+    """
+    df = pd.read_sas(chemin, encoding="latin-1")
+    pm = df["type_PM_PP"].astype(str).str.strip() != "PP"
+    engage = pd.to_numeric(df["has_engagement"], errors="coerce") == 1
+    num = 2 if avec_engagement else 1
+    df[pm & (engage == avec_engagement)].assign(segment=num).to_csv(f"data/oot_segment_{num}.csv", index=False)
+    return pd.read_csv(f"data/oot_segment_{num}.csv")
+
+
 def resume(echantillons):
     """Lignes, clients, défauts et taux de défaut de chaque échantillon."""
     return pd.DataFrame({
@@ -570,6 +584,34 @@ def gbm_valide(X_train, y_train, X_valid, y_valid, monotone=None):
                 journal.append({"learning_rate": taux, "max_leaf_nodes": feuilles,
                                 "min_samples_leaf": min_feuille, "iterations": m.n_iter_,
                                 "gini_validation": round(gini, 4)})
+                if gini > gini_max:
+                    meilleur, gini_max = m, gini
+    return meilleur, pd.DataFrame(journal).sort_values("gini_validation", ascending=False)
+
+
+def xgb_valide(X_train, y_train, X_valid, y_valid):
+    """XGBoost (cours 5.2) dont les hyperparamètres sont choisis sur la validation.
+
+    Petite grille (taux d'apprentissage, profondeur des arbres, poids minimal par feuille) ;
+    le nombre d'arbres est fixé par arrêt précoce (30 arbres sans gain d'AUC en validation).
+    Avec ~1 % de défauts, un poids minimal de 2 (resp. 10) correspond à ~200 (resp. ~1000)
+    observations par feuille. Qualitatives (catégories) et manquants sont gérés nativement.
+    On garde le modèle de meilleur Gini en validation.
+    """
+    from xgboost import XGBClassifier   # installation si besoin : pip install xgboost
+
+    journal, meilleur, gini_max = [], None, -1
+    for taux in (0.05, 0.1):
+        for profondeur in (3, 5):
+            for poids_min in (2, 10):
+                m = XGBClassifier(
+                    n_estimators=1000, learning_rate=taux, max_depth=profondeur, min_child_weight=poids_min,
+                    subsample=0.8, colsample_bytree=0.8, tree_method="hist", enable_categorical=True,
+                    eval_metric="auc", early_stopping_rounds=30, random_state=GRAINE)
+                m.fit(X_train, y_train, eval_set=[(X_valid, y_valid)], verbose=False)
+                gini = 2 * roc_auc_score(y_valid, m.predict_proba(X_valid)[:, 1]) - 1
+                journal.append({"learning_rate": taux, "max_depth": profondeur, "min_child_weight": poids_min,
+                                "nb_arbres": m.best_iteration + 1, "gini_validation": round(gini, 4)})
                 if gini > gini_max:
                     meilleur, gini_max = m, gini
     return meilleur, pd.DataFrame(journal).sort_values("gini_validation", ascending=False)
