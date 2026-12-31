@@ -1,0 +1,17 @@
+Chapitre 3 et annexe B
+
+Le projet intégré Projet_scoring_chapitre_3.zip contient tous les chapitres, la bibliographie et les annexes A et B. Ouvrir main.tex puis compiler avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX.
+
+Pour intégrer les seules sections nouvelles à une copie du projet muni du chapitre 1 et de l’annexe A, utiliser chapitre_3_a_copier.zip.
+
+1. Remplacer chapitres/03_selection_variables.tex et copier annexes/annexe_b.tex. Les tableaux sont déjà inclus dans les deux fichiers.
+2. Copier les PDF v3_*.pdf dans figures/ et conserver s3_stabilite_classes.png.
+3. Dans main.tex, garder une seule commande \appendix et charger les annexes dans cet ordre.
+
+\appendix
+\input{annexes/annexe_a.tex}
+\input{annexes/annexe_b.tex}
+
+La citation pages2004 existe dans la bibliographie du projet avec annexe A. Les liens reposent sur les étiquettes chap:donnees, chap:traitement, chap:selection et chap:modelisation.
+
+L’archive complète contient aussi des corrections de concordance dans l’introduction, la présentation des échantillons au chapitre 2 et la description des indicatrices et du WoE au chapitre 4. Le jeu à copier laisse ces fichiers intacts.

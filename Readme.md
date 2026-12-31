@@ -2,6 +2,58 @@
 
 Ce dépôt est dédié au projet de scoring réalisé dans le cadre du cours de Scoring (ENSAI, 3e année GR et Finance). L'objectif du projet est de prédire la probabilité de défaut.
 
+## Rapport intégré et chapitre 3
+
+Le [rapport complet](rapport/chapitre3/Projet_scoring.pdf) et les [sources LaTeX à compiler](rapport/chapitre3/Projet_scoring_chapitre_3.zip) intègrent les chapitres 1 et 3, les annexes A et B et les autres contributions de Projet_scoring_1. Compiler `main.tex` avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX. Les passages encore à rédiger dans les autres chapitres restent visibles.
+
+- Le [chapitre 3](rapport/chapitre3/Chapitre_3.pdf) consacre trois pages aux profils bruts et aux associations, cinq à la construction et à la discrétisation des variables, puis trois aux AFDM.
+- L’[annexe B](rapport/chapitre3/Annexe_B.pdf) complète les résultats par segment, variable et classe. Les deux extraits sont destinés à l’impression. Les renvois fonctionnent dans le PDF complet.
+- Le [classeur des résultats agrégés](rapport/chapitre3/diagnostics_chapitre_3.xlsx) contient les définitions de classes et les contrôles de calcul. Sa feuille Lecture décrit chaque onglet.
+- Pour une insertion manuelle dans une autre copie du rapport, utiliser [les fichiers à copier](rapport/chapitre3/chapitre_3_a_copier.zip) et [les instructions](rapport/chapitre3/INTEGRATION.txt).
+
+### Reproduire les analyses
+
+Depuis la racine du dépôt, après installation des dépendances de segmentation et production des deux CSV des PM, exécuter les commandes suivantes dans l’ordre.
+
+```sh
+python src/preparer_chapitre3.py
+python src/analyses_chapitre3.py
+python src/figures_chapitre3.py
+python -m unittest discover -s src
+```
+
+Le premier script réutilise les cellules de préparation des notebooks 01, 02, 03 et `notebook_optimise.ipynb` pour S4. Les empreintes vérifient que les cellules correspondent à la version étudiée. En cas de changement, réexaminer les index et les transformations avant de renouveler ces empreintes. S3 et S4 sont filtrés directement dans le fichier de développement SAS. Les données individuelles intermédiaires dans `data/controle/chapitre3/` restent locales et ne font pas partie des livrables.
+
+L’analyse brute utilise le premier mois du tirage d’apprentissage dans chaque segment. La discrétisation reprend le périmètre des modèles, avec apprentissage et validation réunis pour les PM, apprentissage seul pour les PP. Les quatre AFDM portent sur les variables discrétisées complètes non constantes. Le calcul de sensibilité utilise les présélections complétées par les variables des scores finaux.
+
+Les scripts produisent les agrégats, le classeur, les huit figures et les lignes de tableaux `v3_*.tex` et `b_*.tex`. Les sources livrées incorporent ces lignes directement pour faciliter le copier-coller. Lors d’une réestimation, actualiser les tableaux, les chiffres commentés et les figures avant de recompiler.
+
+## Chapitre 1 et version antérieure du rapport
+
+La [version intégrée à Projet_scoring_1](rapport/segmentation/projet_scoring.pdf) et le [chapitre avec sa bibliographie et son annexe](rapport/segmentation/chapitre_1_et_annexe_A.pdf) permettent de naviguer dans les deux sens. L’[annexe A](rapport/segmentation/annexes.pdf) détaille les transformations et les axes de l’AFDM en A.1, les classes de K-means et les fusions de segments en A.2, puis le tirage UMAP et la conservation des voisinages en A.3. Le [chapitre seul](rapport/segmentation/segmentation.pdf) et l’annexe seule sont des extraits pour impression.
+
+- Pour le [projet LaTeX complet](rapport/segmentation/sources_segmentation.zip), compiler `main.tex` avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX.
+- Pour une copie existante du modèle, utiliser [les fichiers à copier](rapport/segmentation/chapitre_1_a_copier.zip) et suivre [les indications d’intégration](rapport/segmentation/INTEGRATION.txt). L’archive contient le chapitre, l’annexe A et ses trois sections, huit figures PDF, cinq références complémentaires et les instructions pour `main.tex`.
+- Pour compiler uniquement le chapitre, la bibliographie et l’annexe A, utiliser `segmentation.tex` depuis `rapport/segmentation/` avec la même chaîne de compilation.
+
+Pour reproduire les diagnostics après installation des dépendances, lancer `python src/diagnostic_afdm.py` puis `python src/diagnostic_voisinages.py` depuis la racine. Les classeurs `data/afdm_segmentation.xlsx` et `data/voisinages_umap.xlsx` contiennent les résultats agrégés. Les huit figures du rapport sont extraites des pages 2, 6, 7, 8, 10, 11, 12 et 15 de `data/graphiques_segmentation.pdf`. Après une nouvelle estimation, actualiser les chiffres et les figures dans les sources LaTeX.
+
+## Import et segmentation métier
+
+**Nous conservons les quatre segments métier** définis par le croisement de `type_PM_PP` et `has_engagement`. La décision repose sur le nombre de défauts disponibles, le sens des variables et la comparaison de cinq découpages sur les mêmes clients de validation.
+
+- Les sections 1 et 2 vérifient les effectifs des modèles finaux, les profils métier et la stabilité mensuelle. La figure 4 distingue les tests LR sur les taux, les constantes et les pentes. Les écarts de niveau sont significatifs. Le test des pentes partagées (p = 0,078) laisse ouverte la possibilité de mutualiser certains coefficients.
+- La section 3 examine les trois classes de K-means et les rapproche des segments métier. Les figures 10 à 12 présentent le plan factoriel et les cartes UMAP des mêmes 20 000 clients.
+- La section 4 et la figure 15 comparent les taux de groupe en validation. L’engagement porte l’essentiel du classement. La forme juridique aide aussi à distinguer les variables utilisables dans chaque population.
+
+Exécuter [00_import_segmentation_v2.ipynb](src/00_import_segmentation_v2.ipynb) depuis la racine ou depuis `src/`. Le notebook lit `data/_01_99__ensai_pro_final.sas7bdat.gz` et compare les quatre segments métier aux groupes obtenus par AFDM et K-means. Le classeur local `data/diagnostic_segmentation.xlsx` contient les profils détaillés des 161 variables, les comparaisons de partitions et les tests. Le notebook exporte aussi les quinze figures sans titres ni commentaires intégrés dans `data/graphiques_segmentation.pdf`. La dernière cellule actualise uniquement les exports PM `data/segment_1.csv` et `data/segment_2.csv`.
+
+```sh
+python -m pip install -r requirements-segmentation.txt
+```
+
+[afdm.py](src/afdm.py) contient les profils, l’AFDM, K-means, les comparaisons de fusions et la projection UMAP sur 20 000 clients. [segmentation.py](src/segmentation.py) regroupe les contrôles d'effectifs et les tests du rapport de vraisemblance. Les facteurs et nombres de coefficients sont ceux des notebooks 01, 02, 03 et `notebook_optimise.ipynb` pour S4. En cas de nouvelle sélection, actualiser `COLONNES_LOGIT` à partir des coefficients effectivement estimés dans chaque régression finale, hors constante. Le notebook sans suffixe est une archive de la première analyse.
+
 ## Étapes du projet
 
 ### 1. Préparation des données

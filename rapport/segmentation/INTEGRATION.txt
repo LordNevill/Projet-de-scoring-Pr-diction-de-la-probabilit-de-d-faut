@@ -1,0 +1,20 @@
+Intégration du chapitre 1 dans Projet_scoring_1
+
+1. Depuis le dossier contenant main.tex, copier les huit PDF dans figures/ en conservant les logos. Copier les quatre sources .tex dans annexes/ et remplacer uniquement chapitres/01_donnees_segmentation.tex. Le fichier main.tex du modèle charge déjà ce chapitre.
+
+2. Copier references_segmentation.bib à côté de main.tex. Dans main.tex, ajouter la ligne suivante après \input{preambule.tex} et avant \begin{document}.
+
+\addbibresource{references_segmentation.bib}
+
+Le fichier ajoute cinq références. Le modèle contient déjà norden2010 et crr2013 dans biblio.bib. Si ces cinq références ont déjà été fusionnées dans biblio.bib, conserver une seule occurrence de chaque clé et ne pas ajouter cette ligne.
+
+3. Après \printbibliography et avant \end{document}, remplacer le bloc commenté des annexes par les deux lignes suivantes.
+
+\appendix
+\input{annexes/annexe_a.tex}
+
+Si le rapport possède déjà des annexes, conserver un seul \appendix et placer la ligne \input{annexes/annexe_a.tex} en premier. Les sections A.1, A.2 et A.3 sont chargées depuis ce fichier. Les renvois dans le chapitre suivent la numérotation automatiquement.
+
+4. Compiler main.tex avec pdfLaTeX, Biber, puis deux fois pdfLaTeX. Sur Overleaf, sélectionner main.tex comme document principal et recompiler depuis zéro si les renvois ne sont pas à jour.
+
+L'archive complète sources_segmentation.zip intègre déjà ces modifications, avec une bibliographie unique dans biblio.bib. Le renvoi du chapitre 6 aux grilles est conditionnel dans la version complète, car le fichier de ces grilles manque dans Projet_scoring_1.zip.

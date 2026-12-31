@@ -1,0 +1,313 @@
+\chapter{Analyse descriptive et préparation des variables}
+\label{chap:selection}
+\section{Analyses univariée et bivariée}
+\label{sec:descriptif}
+Un solde nul est fréquent chez les personnes physiques avec engagement. Signale-t-il les mêmes difficultés chez une entreprise sans engagement ? Pour répondre, nous décrivons d'abord la répartition des variables dans chaque segment, puis leur lien avec le défaut à douze mois. Nous construisons ensuite des indicateurs de trésorerie et de retard, avant d'étudier les profils obtenus après discrétisation.
+
+\subsection{Comparer des clients à leur première observation}
+Nous reprenons les tirages par segment du chapitre~\ref{chap:traitement}. Pour la description initiale, nous isolons dans les quatre segments les 60\,\% de clients affectés à l'apprentissage et retenons leur premier mois dans le segment. Un client qui change de segment peut donc figurer dans deux analyses. Les effectifs ne s'additionnent pas pour mesurer la taille du portefeuille.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Champ de l'analyse descriptive avant création des indicateurs}
+\label{tab:champ-brut}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+ & Clients & Défauts & Variables & Avec manquants & Zéros majoritaires\\
+\midrule
+S1 & 72\,215 & 841 & 54 & 22 & 28\\
+S2 & 50\,457 & 2\,072 & 97 & 23 & 67\\
+S3 & 23\,373 & 222 & 95 & 34 & 35\\
+S4 & 17\,332 & 612 & 144 & 36 & 73\\
+\bottomrule
+\end{tabular*}
+\notetab{Les deux dernières colonnes comptent les variables avec au moins une absence et les variables numériques dont au moins la moitié des valeurs renseignées sont nulles.}
+\source
+\end{table}
+
+Les différences de couverture reflètent les produits détenus et les filtres techniques propres à chaque segment. En S2, 67 des 97 variables ont une majorité de zéros. Un nombre nul de jours débiteurs est une observation économique. Une date de premier arriéré absente ne permet en revanche de calculer aucune durée. Les confondre ferait passer un client sans date connue pour un client dont l'incident vient de survenir.
+
+Pour les PM, la discrétisation mobilise ensuite les 80\,\% du développement. Pour les PP, nous conservons la validation à part. Cette distinction explique le changement d'effectif entre les tableaux~\ref{tab:champ-brut} et~\ref{tab:passage-classes}. Aucun choix de ce chapitre ne repose sur les échantillons de test.
+
+\clearpage
+\subsection{Le solde moyen à vue, un indicateur commun aux quatre segments}
+La distribution très asymétrique des soldes rend la moyenne peu représentative. En S1, elle atteint 40\,405 unités monétaires pour une médiane de 4\,802. Le quart supérieur commence à 23\,194 et les 5\,\% de valeurs les plus élevées dépassent environ 155\,717. Les quartiles situent mieux le client habituel et permettent de comparer des populations dont la taille des comptes diffère.
+
+\begin{figure}[!ht]
+\centering
+\caption{Dispersion du solde à vue et défaut selon le niveau du solde non nul}
+\label{fig:solde-brut}
+\includegraphics[width=\linewidth]{figures/v3_solde.pdf}
+\notetab{À gauche, le point indique la médiane et le trait relie les premier et troisième quartiles, zéros compris. À droite, Q1 à Q5 regroupent les soldes non nuls par ordre croissant, avec des seuils propres à chaque segment.}
+\source
+\end{figure}
+
+En S2, la moitié des soldes se situe entre 625 et 47\,762, contre 988 à 20\,247 en S3. Ainsi, appartenir au dernier quintile ne suppose pas de disposer du même montant dans les deux segments. Malgré cette différence d'échelle, le taux de défaut diminue fortement entre les deux extrémités de chaque distribution. La légère remontée entre Q4 et Q5 en S3 repose sur six puis sept défauts.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Le cas particulier des soldes moyens nuls}
+\label{tab:solde-zero}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+& Clients à zéro & Part & Défauts à zéro & Taux à zéro & Taux en Q1\\
+\midrule
+S1 & 4\,086 & 5,66\,\% & 97 & 2,37\,\% & 2,94\,\%\\
+S2 & 8\,230 & 16,31\,\% & 1\,488 & 18,08\,\% & 2,98\,\%\\
+S3 & 725 & 3,10\,\% & 25 & 3,45\,\% & 2,69\,\%\\
+S4 & 4\,465 & 25,76\,\% & 450 & 10,08\,\% & 3,73\,\%\\
+\bottomrule
+\end{tabular*}
+\source
+\end{table}
+
+La différence la plus nette apparaît en S2. Les clients dont le solde est nul représentent 16,31\,\% du segment mais concentrent 1\,488 des 2\,072 défauts, soit 71,8\,\%. En S1, leur taux reste inférieur à celui du premier quintile non nul. Cette comparaison justifie d'examiner séparément la valeur zéro avant de choisir les bornes. Elle ne permet pas de déduire qu'un solde nul correspond toujours à un compte inactif.
+
+\clearpage
+\subsection{Quelles variables séparent les profils de risque ?}
+Nous mesurons la distance entre la répartition des non-défaillants et celle des défaillants par la valeur d'information (IV). Pour la classe \(j\), nous notons \(b_j\) et \(d_j\) les parts respectives de ces deux populations. Le poids d'évidence et la contribution de la classe sont
+\[
+  w_j=\log(b_j/d_j),\qquad \mathrm{IV}=\sum_j (b_j-d_j)\,w_j.
+\]
+Chaque effectif reçoit 0,5 avant normalisation dans sa population pour éviter les logarithmes de zéro. Un poids positif désigne une classe relativement plus fréquente chez les non-défaillants. Le détail du calcul et les conventions de regroupement figurent en annexe~\ref{sec:b-brut}.
+
+\begin{figure}[!ht]
+\centering
+\caption{Sept variables communes aux quatre segments avant transformation}
+\label{fig:iv-brut}
+\includegraphics[width=\linewidth]{figures/v3_brut.pdf}
+\notetab{Découpage exploratoire commun en cinq groupes de fréquence voisine pour les variables continues. Les zéros sont isolés à partir de 20\,\% de l'effectif, les absences systématiquement.}
+\source
+\end{figure}
+
+Le solde moyen discrimine davantage en S2 (IV de 1,87) qu'en S1 (0,75). Le nombre de jours débiteurs sur trois mois présente le même contraste, avec 1,26 en S2 et 0,40 en S1. Chez les PP, cette dernière mesure passe de 0,34 en S3 à 1,08 en S4. Les difficultés sur le compte renseignent donc particulièrement sur le risque des clients déjà engagés.
+
+En S2, l'encours sur le compte à vue illustre les limites d'un classement par IV. Sa valeur de 2,12 provient pour moitié de la classe d'encours nul, qui regroupe 74,87\,\% des clients pour 0,80\,\% de défaut. Parmi les encours non nuls, le taux atteint 26,93\,\% dans l'avant-dernier quintile, puis retombe à 10,61\,\%. Le risque n'augmente donc pas mécaniquement avec l'encours.
+
+La composition sectorielle diffère aussi. La division NAF 68 représente 25,73\,\% des clients de S1 et 35,36\,\% de S2. La division 86 regroupe 43,94\,\% de S3 et 46,68\,\% de S4. Pour cette dernière activité, le taux de défaut passe de 0,36 à 1,31\,\% selon la présence d'un engagement. La concentration sur quelques activités limite la précision des taux des petites divisions.
+
+Ces comparaisons portent sur une variable à la fois. Plusieurs mesures peuvent décrire les mêmes difficultés, ou refléter la même absence d'information. Nous examinons leur construction, puis leurs relations après discrétisation, avant de conclure à leur utilité commune.
+\clearpage
+\section{Construction et discrétisation des variables}
+\label{sec:construction}
+\subsection{Choix des informations et horizon de mesure}
+\label{sec:admissibilite}
+Les indicateurs doivent être calculables à la fin du mois observé. Nous remplaçons les dates par des durées et distinguons les événements passés du défaut recherché sur les douze mois suivants. En S3 et S4, l'âge et la catégorie socioprofessionnelle restent disponibles pour contrôler les profils. Nous les excluons du score pour limiter l'usage de caractéristiques personnelles. Ce choix explique le passage de 144 variables décrites à 142 en S4. Les regroupements par secteur et statut juridique demandent eux aussi un contrôle de stabilité.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Du calcul des indicateurs à l'entrée dans la régression}
+\label{tab:passage-classes}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+ & Clients & À découper & Découpées & AFDM & Présélection & Modèle\\
+\midrule
+S1 & 96\,287 & 47 & 46 & 30 & 29 & 8\\
+S2 & 67\,276 & 47 & 46 & 37 & 18 & 7\\
+S3 & 23\,373 & 40 & 40 & 38 & 32 & 6\\
+S4 & 17\,332 & 105 & 101 & 101 & 15 & 6\\
+\bottomrule
+\end{tabular*}
+\notetab{La colonne AFDM compte les variables complètes avec au moins deux classes observées. La présélection suit les critères propres à chaque segment. En S4, la liste finale dépasse le périmètre des quinze premiers rangs d'IV.}
+\source
+\end{table}
+
+\subsection{Distinguer récence, intensité et répétition des incidents}
+Les historiques couvrent huit fenêtres sur 48 mois. Les quatre premières durent trois mois, les deux suivantes six et les deux dernières douze. Le maximum des jours d'arriéré mesure la gravité de l'épisode le plus long. Le nombre de fenêtres positives mesure sa répétition apparente. Une seule période de retard peut traverser deux fenêtres. Nous ne l'interprétons donc pas comme deux incidents distincts.
+
+En S1 et S2, nous remplaçons les seize colonnes de défaut et d'arriéré par des résumés à douze et quarante-huit mois, complétés par la fréquence et la variation entre les deux derniers semestres. En S1, le retard maximal à douze mois se réduit à une classe. Sur quatre ans, le taux passe de 0,75\,\% sans retard à 3,52\,\% dans la classe regroupant retards et historiques absents. En S2, les retards récents sont plus informatifs. Dès 22 jours sur douze mois, le taux atteint 25,30\,\%, contre 2,29\,\% dans la première classe.
+
+En S3, le maximum sur quatre ans permet de garder une classe d'historiques manquants. Le simple comptage des fenêtres positives donne zéro si toutes sont absentes. Le maximum, lui, reste manquant. Cette différence de construction change le sens de la première classe.
+
+En S4, trois mesures séparent le passé récent du passé lointain. La première pondère les fenêtres avec arriéré selon leur ancienneté et leur durée. La deuxième compare le dernier trimestre au maximum des mois 25 à 48. La troisième compare les deux derniers trimestres. Un client dont le retard vient de diminuer peut ainsi conserver un score de récence élevé. Les formules et les contrôles de redondance figurent en annexe~\ref{sec:b-selection}.
+
+\clearpage
+\subsection{Rapporter les montants à l'activité du client}
+Le solde d'un compte à fort volume ne se lit pas comme celui d'une activité occasionnelle. Pour relier le stock disponible aux flux habituels, nous notons \(S\) le solde moyen à vue, \(M\) le mouvement d'affaires moyen, \(F^+\) et \(F^-\) les montants créditeurs et débiteurs. Nous construisons deux ratios
+\[
+  \text{trésorerie relative}=\frac{S}{M},\qquad
+  \text{poids des débits}=\frac{|F^-|}{F^+}.
+\]
+Un dénominateur nul produit une valeur manquante. Les PM utilisent le mouvement moyen tous contrats et S3 la moyenne mensuelle sur douze mois. Les conventions d'agrégation et d'unité doivent donc être vérifiées avant d'interpréter le premier ratio en mois de couverture. Les seuils restent propres à chaque population.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Information apportée par les ratios de trésorerie après découpage}
+\label{tab:ratios}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Trésorerie relative} & \multicolumn{2}{c}{Poids des débits}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & Absence & IV & Absence & IV\\
+\midrule
+S1 & 44,84\,\% & 0,508 & 11,34\,\% & 0,641\\
+S2 & 14,33\,\% & 1,753 & 3,54\,\% & 1,260\\
+S3 & 6,85\,\% & 0,689 & 4,51\,\% & 0,709\\
+\bottomrule
+\end{tabular*}
+\notetab{Absence avant attribution d'une classe. Les IV incluent le traitement des manquants. Le segment S4 utilise d'autres définitions de liquidité.}
+\source
+\end{table}
+
+S1 et S2 partagent neuf indicateurs construits. S2 en ajoute cinq sur le levier, le découvert, la part du court terme, la dette sans garantie et la détention d'un prêt garanti par l'État. La part du court terme rapporte la somme de l'encours à vue et des crédits de trésorerie à l'engagement total. En S2, le taux de défaut passe de 0,53 à 13,00\,\% entre ses classes extrêmes.
+
+En S3, onze créations complètent les variables initiales. L'écart d'activité \(\lvert M_t/M-1\rvert\) traite comme inhabituels un repli et une hausse de même amplitude. Il perd une partie de son pouvoir discriminant en validation (IV de 0,354 à 0,185). La volatilité relative divise l'écart type des soldes trimestriels par la valeur absolue de leur moyenne. Une moyenne proche de zéro amplifie ce ratio, ce qui motive le regroupement des valeurs extrêmes.
+
+La trésorerie relative illustre aussi le rôle des ratios non définis. En S2, 14,33\,\% des clients n'ont pas de dénominateur utilisable. Ce même défaut de mesure affecte la dette et le découvert rapportés à l'activité. Les profils détaillés en annexe~\ref{sec:b-discret} permettent de distinguer la portée du ratio de celle de son absence.
+
+En S4, nous calculons une marge de liquidité en retranchant l'engagement total du solde créditeur. Le ratio d'encours à vue sur solde créditeur complète cette différence. Un ratio nul et un ratio impossible à calculer correspondent à deux profils très différents, examinés en section~\ref{sec:classes-s4}.
+
+\clearpage
+\subsection{S1 et S2. Fusionner les classes voisines et vérifier leur stabilité}
+Chez les PM, les règles sont estimées une seule fois sur l'apprentissage et la validation réunis, soit 96\,287 et 67\,276 clients. Les chiffres ci-dessous décrivent donc les observations qui ont servi à fixer les seuils. Ils ne mesurent pas la performance sur de nouveaux clients.
+
+\begin{enumerate}
+\item Nous orientons chaque variable dans le sens du risque croissant selon la corrélation de Spearman avec la cible. Pour une variable qualitative, nous regroupons les modalités représentant moins de 1\,\% des valeurs renseignées puis ordonnons les groupes par taux de défaut.
+\item Le découpage initial utilise les centiles ou les valeurs distinctes lorsqu'elles sont au plus cent. Les classes de moins de 5\,\% rejoignent la voisine de taux le plus proche. Nous fusionnons ensuite les voisines dont le rapport des taux lissés \((D+0{,}5)/(N+1)\) reste inférieur à 1,30 dans le sens attendu.
+\item Si l'ordre s'inverse ou si deux taux voisins sont égaux sur plus d'un mois, nous rapprochons les classes les plus souvent concernées. Les manquants restent isolés s'ils pèsent au moins 5\,\%, se distinguent d'au moins 30\,\% des autres classes et respectent le contrôle mensuel. Sinon, ils rejoignent la classe la plus proche en risque.
+\end{enumerate}
+
+\begin{figure}[!ht]
+\centering
+\caption{Solde moyen à vue après fusion des classes chez les PM}
+\label{fig:classes-pm}
+\includegraphics[width=.94\linewidth]{figures/v3_classes_pm.pdf}
+\notetab{Classes ordonnées du risque le plus faible au plus élevé. Chaque panneau a sa propre échelle. Les pointillés indiquent le taux du segment. Les intervalles de Wilson à 95\,\% sont conditionnels aux bornes retenues.}
+\source
+\end{figure}
+
+En S2, la dernière classe regroupe 17\,\% des clients et 2\,025 des 2\,768 défauts. La borne, proche de 13 unités monétaires, réunit les soldes nuls et les très faibles soldes. En S1, la coupure correspondante est proche de 246. Appliquer le même seuil aux deux populations ferait perdre cette différence de profil. Cette dernière classe de S2 concentre 73,2\,\% des défauts. Du côté des soldes les plus élevés, la première classe ne compte que onze défauts pour 7\,401 clients. Même dans un grand segment, la précision dépend donc des événements observés dans chaque groupe. Le contrôle par classe figure en annexe~\ref{sec:b-classes}.
+
+\clearpage
+\subsection{S3. Conserver assez de défauts dans chaque classe}
+En S3, 222 défauts sont disponibles pour 23\,373 clients. Un découpage trop fin produirait des taux instables. Avant de fixer les bornes, nous ramenons les 95 variables initiales à 84 en écartant les neuf variables dont l'IV initiale est inférieure à 0,02, l'âge et la catégorie socioprofessionnelle. L'ajout des onze indicateurs rétablit un total de 95. Le traitement des redondances, des fenêtres proches et des indicateurs de chéquier ramène ce nombre à 40 (annexe~\ref{sec:b-selection}).
+
+Nous partons de vingt groupes de fréquence voisine aux coupures arrondies. Les fusions visent au moins 2\,\% de l'effectif et dix défauts par classe, une progression monotone et un écart relatif d'au moins 30\,\% entre taux voisins. L'absence peut rester une classe distincte si son volume et son nombre de défauts le permettent. Les seuils ainsi appris restent fixes en validation.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Deux découpages de S3 avant la sélection des variables}
+\label{tab:classes-s3}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Classe & Clients & Défauts & Taux & WoE & Taux en validation\\
+\midrule
+\multicolumn{6}{@{}l}{Solde moyen à vue, en unités de la base}\\
+Plus de 4\,000 & 12\,845 & 28 & 0,22\,\% & 1,47 & 0,23\,\%\\
+De 1\,500 à 4\,000 & 3\,571 & 26 & 0,73\,\% & 0,26 & 0,52\,\%\\
+De 580 à 1\,500 & 2\,274 & 23 & 1,01\,\% & $-0{,}07$ & 1,26\,\%\\
+De 97 à 580 & 2\,343 & 56 & 2,39\,\% & $-0{,}94$ & 2,41\,\%\\
+Au plus 97 & 2\,340 & 89 & 3,80\,\% & $-1{,}41$ & 3,38\,\%\\
+\midrule
+\multicolumn{6}{@{}l}{Retard maximal sur 48 mois}\\
+Au plus 4 jours & 20\,620 & 118 & 0,57\,\% & 0,52 & 0,65\,\%\\
+De 5 à 24 jours & 1\,094 & 27 & 2,47\,\% & $-0{,}98$ & 1,76\,\%\\
+Historique absent & 525 & 22 & 4,19\,\% & $-1{,}53$ & 1,79\,\%\\
+Plus de 24 jours & 1\,134 & 55 & 4,85\,\% & $-1{,}67$ & 4,76\,\%\\
+\bottomrule
+\end{tabular*}
+\notetab{Pour le solde, les intervalles sont ouverts à gauche et fermés à droite.}
+\source
+\end{table}
+
+Le classement par solde se conserve en validation. Pour les historiques absents, le taux tombe de 4,19 à 1,79\,\%, soit trois défauts sur 168 clients de validation. La différence avec les retards de 5 à 24 jours devient minime.
+
+Le nombre de crédits de court terme fait exception à la règle des dix défauts. Un seul défaut apparaît chez les 2\,905 détenteurs, puis un seul chez les 976 de validation. La direction de l'écart se répète, mais sa taille reste incertaine. La présence de ces contrats chez des clients sans encours positif demande encore une vérification métier (chapitre~\ref{chap:traitement}). Ce résultat ne suffit pas à attribuer un effet protecteur à la détention d'un crédit.
+
+\clearpage
+\subsection{S4. Séparer les zéros, les valeurs absentes et les niveaux observés}
+\label{sec:classes-s4}
+Sur les 105 indicateurs construits, quatre sont entièrement manquants. Nous découpons les 101 autres sur les 17\,332 clients d'apprentissage. Pour une mesure numérique à plus de cinq valeurs, nous réservons une classe à zéro s'il représente au moins 20\,\% des observations. Le reste est réparti en quintiles. Les bornes identiques sont réunies. Pour les modalités, le seuil de regroupement est le plus élevé de 30 clients et 1\,\% de l'apprentissage, sauf pour les variables binaires. Une absence conserve sa propre modalité.
+
+\begin{figure}[!ht]
+\centering
+\caption{Deux formes de relation au défaut dans le segment S4}
+\label{fig:classes-pp}
+\includegraphics[width=\linewidth]{figures/v3_classes_pp.pdf}
+\notetab{Q1 à Q5 suivent la valeur croissante de la variable. À droite, les quintiles excluent les zéros et les valeurs non renseignées (NR). Les bornes sont identiques dans les deux échantillons.}
+\source
+\end{figure}
+
+Pour la marge de liquidité, le taux décroît de 9,81 à 0,20\,\% entre les quintiles extrêmes et de 9,50 à 0,28\,\% en validation. La dernière classe ne contient que sept défauts en apprentissage et trois en validation. Une régularité visuelle ne dispense donc pas de contrôler les effectifs.
+
+La variation des arriérés soustrait au maximum des trois derniers mois celui des mois 4 à 6. Les fortes baisses peuvent suivre un épisode sévère. Le taux atteint ainsi 17,03\,\% en Q1, descend à 5,64\,\% en Q3 et remonte à 35,50\,\% en Q5. Une contrainte de monotonie effacerait une branche de cette relation. Pour le ratio d'encours à vue sur solde créditeur, il atteint 0,64\,\% quand le ratio est nul et 12,99\,\% quand il est manquant.
+
+L'écart entre ratio nul et ratio manquant persiste en validation, avec 0,70\,\% contre 14,26\,\%. En revanche, les taux des quintiles Q3 et Q4 changent d'ordre. Les effectifs de validation n'y représentent que 327 et 334 clients. Il serait imprudent de donner un sens économique à cette seule inversion.
+
+Le modèle S4 utilise les poids d'évidence estimés sur l'apprentissage, à raison d'un coefficient par variable. Les trois autres segments utilisent des indicatrices de classe. L'AFDM qui suit travaille directement sur les classes, avant ces deux codages. Le passage aux facteurs des régressions est documenté en annexe~\ref{sec:b-selection}.
+\clearpage
+\section{AFDM des variables discrétisées avant modélisation}
+\label{sec:afdm-pre}
+\subsection{Quelles dimensions les classes décrivent-elles ?}
+Au chapitre~\ref{chap:donnees}, l'AFDM comparait des profils entre segments. Nous réalisons ici quatre analyses séparées, une par segment. Chaque client dispose d'une classe pour chaque variable active, y compris lorsque la donnée d'origine était absente. Nous écartons les colonnes réduites à une classe. Nous conservons toutes les autres, avant les filtres de présélection, afin d'identifier les familles redondantes et le rôle des données manquantes.
+
+Toutes les variables étant désormais qualitatives, l'AFDM de \textcite{pages2004} se ramène au cas de l'analyse des correspondances multiples. La modalité \(j\) de fréquence \(f_j\) est codée par \((\mathbf 1_j-f_j)/\sqrt{f_j}\). Les numéros des classes n'imposent aucune distance entre elles. Une variable à \(K\) classes apporte \(K-1\) unités d'inertie. La description détaillée de S4 se répartit donc sur davantage de dimensions.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Dimension des quatre analyses et part d'inertie restituée}
+\label{tab:spectres}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+& Variables & Modalités & F1 (\%) & F2 (\%) & Plan (\%) & Axes à 50\,\% & À 80\,\%\\
+\midrule
+S1 & 30 & 108 & 13,43 & 8,12 & 21,54 & 9 & 27\\
+S2 & 37 & 139 & 11,24 & 6,12 & 17,36 & 17 & 46\\
+S3 & 38 & 140 & 11,93 & 6,44 & 18,37 & 18 & 49\\
+S4 & 101 & 509 & 5,22 & 3,90 & 9,12 & 55 & 164\\
+\bottomrule
+\end{tabular*}
+\source
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\caption{Inertie des dix premiers axes dans chaque segment}
+\includegraphics[width=.90\linewidth]{figures/v3_inertie.pdf}
+\source
+\end{figure}
+
+Le premier plan restitue entre 9,12 et 21,54\,\% de l'inertie. Nous l'interprétons à partir des contributions des modalités et des oppositions entre leurs centres. Le défaut ne participe pas au calcul des axes. Il a toutefois guidé les fusions de classes en S1 à S3. Une séparation visuelle ne fournit donc pas de validation prédictive indépendante. Le détail des contributions est donné en annexe~\ref{sec:b-afdm}.
+
+\clearpage
+\subsection{Personnes morales. Liquidité et recours au découvert}
+Les figures~\ref{fig:plan-pm} et~\ref{fig:plan-pp} présentent les centres des clients qui partagent une même modalité, en unités d'écart type de chaque axe. Un point éloigné de l'origine signale un profil particulier. Sa contribution dépend aussi de sa fréquence. L'orientation des axes est propre à chaque analyse et leur signe peut être inversé sans changer l'interprétation.
+
+\begin{figure}[!ht]
+\centering
+\caption{Position des classes de solde en S1 et d'encours à vue en S2}
+\label{fig:plan-pm}
+\includegraphics[width=\linewidth]{figures/v3_plan_pm.pdf}
+\notetab{La taille des points croît avec la fréquence. Les classes C1 à C6 en S1 et C1 à C3 en S2 sont ordonnées par risque croissant. Chaque plan est estimé sur toutes les variables actives de son segment.}
+\source
+\end{figure}
+
+En S1, les soldes moyens cumulés et les flux créditeurs mesurés sur deux horizons contribuent ensemble pour 21,97\,\% au premier axe. La classe des soldes cumulés les plus élevés se situe à \(-1{,}00\) sur F1 et la classe des plus faibles à \(+1{,}48\). Ce premier axe décrit donc une opposition entre comptes abondamment alimentés et comptes à faibles ressources.
+
+Le deuxième axe est lui aussi associé aux soldes et aux flux. Sur F2, les deux extrêmes de solde ont des coordonnées positives, tandis que les classes intermédiaires C3 à C5 ont des coordonnées négatives. La courbure du profil montre que deux axes peuvent décrire deux aspects du même phénomène. Ajouter une autre mesure de solde ne fournit pas nécessairement une information économique distincte.
+
+En S2, F1 rapproche l'encours à vue, le découvert rapporté à l'activité, la trésorerie relative et le solde moyen. Leurs contributions totalisent environ 22\,\%. La première classe d'encours se situe à \(-0{,}47\) et la dernière à \(+1{,}57\). L'opposition porte ici sur le recours au financement de court terme.
+
+Sur F2, les classes où le découvert ou la dette ne peuvent être rapportés à l'activité occupent la même position (\(+1{,}50\)). Elles regroupent les mêmes 9\,639 clients. Les ratios partagent un dénominateur, ce qui explique cette proximité et invite à éviter de compter deux fois une absence d'activité mesurable.
+
+\clearpage
+\subsection{Personnes physiques. Le poids des historiques incomplets}
+En S3, le premier axe oppose surtout les clients dont les soldes trimestriels permettent de calculer des évolutions à ceux dont cette information manque. Le rapport du solde à son historique et sa volatilité relative contribuent respectivement pour 7,21 et 7,18\,\% à F1. À elles seules, leurs modalités manquantes en expliquent près de 12\,\%.
+
+\begin{figure}[!ht]
+\centering
+\caption{Position des profils avec et sans information sur les soldes passés}
+\label{fig:plan-pp}
+\includegraphics[width=\linewidth]{figures/v3_plan_pp.pdf}
+\notetab{NR désigne une valeur non renseignée ou impossible à calculer. En S3, les trois autres points décrivent les intervalles du ratio. En S4, ils correspondent aux deux états observés de l'indicateur.}
+\source
+\end{figure}
+
+En S3, les clients sans ratio de solde se situent à \(+2{,}09\) sur F1. Les trois classes renseignées sont proches sur cet axe. Sur F2, l'absence de trésorerie relative et celle d'écart d'activité représentent chacune 9,92\,\% de la contribution. Leur position identique traduit l'usage de la même référence d'activité dans les deux formules.
+
+En S4, l'absence de l'indicateur de solde faible et en baisse concerne 16,14\,\% des clients. Elle se situe à \(+1{,}79\) sur F1. En revanche, lorsque l'indicateur est renseigné et positif, le centre se distingue surtout sur F2 (\(+1{,}31\)). Ce deuxième axe fait aussi intervenir l'encours à vue rapporté au solde et sa part dans l'engagement. La distinction entre une évolution défavorable observée et une évolution inconnue doit donc être conservée.
+
+\subsection{Sensibilité au nombre de variables actives}
+Nous répétons l'AFDM sur les listes présélectionnées complétées, le cas échéant, par les facteurs du modèle final (annexe~\ref{sec:b-afdm}). La part du premier plan reste proche de 21\,\% en S1 et de 18\,\% en S3. En S4, elle passe de 9,12 à 16,35\,\% et les premiers contributeurs deviennent les mesures de liquidité et d'arriérés.
+
+Nous conservons les classes d'origine pour la régression du chapitre~\ref{chap:modelisation}. L'AFDM a permis de repérer des informations répétées et des absences communes. Ses axes dépendent trop du choix des variables pour se substituer directement aux indicateurs interprétables de chaque grille.

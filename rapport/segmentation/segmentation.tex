@@ -1,0 +1,11 @@
+% Compilation du chapitre et de son annexe avec le préambule du projet.
+\documentclass[a4paper,11pt,oneside]{book}
+\input{preambule.tex}
+\begin{document}
+\mainmatter
+\pagestyle{principal}
+\input{chapitres/01_donnees_segmentation.tex}
+\printbibliography[heading=bibintoc,title={Bibliographie}]
+\appendix
+\input{annexes/annexe_a.tex}
+\end{document}

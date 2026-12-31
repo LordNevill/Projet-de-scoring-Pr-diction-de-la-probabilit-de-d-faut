@@ -1,0 +1,164 @@
+\chapter{Données et segmentation}
+\label{chap:donnees}
+
+\section{Principe de segmentation}
+\label{sec:seg-principe}
+
+Nous définissons quatre segments métier en croisant la forme juridique et la présence d'un engagement. Nous confrontons ce choix aux profils que K-means identifie sans utiliser directement ces deux critères. Nous vérifions ensuite si les effectifs permettent d'estimer les scores, si les niveaux de risque et les effets des variables diffèrent entre segments et si le découpage améliore le classement des clients en validation. L'annexe~\ref{ann:segmentation} détaille les trois méthodes exploratoires.
+
+La base de développement décrit 267\,216 clients professionnels de janvier à avril 2021. Chaque ligne représente un groupe de tiers (\varname{gdt}) à une date mensuelle. Sur 416\,361 observations, 9\,022 signalent un défaut dans les douze mois suivants, soit 2,17\,\%. Un même client peut contribuer plusieurs fois à ce taux.
+
+Pour une personne physique (PP), les soldes et l'épargne personnels peuvent éclairer la capacité à absorber une baisse des recettes professionnelles. Pour une personne morale (PM), nous privilégions les flux de l'entreprise, sa trésorerie et son statut juridique. L'absence de données personnelles pour une société ne signifie donc pas que son épargne est nulle. Le second critère précise comment interpréter la dette. Dans la base, un engagement correspond à un encours positif. La part du crédit à court terme renseigne alors sur la structure du financement. Sans encours, ce ratio est indéfini, mais les jours débiteurs et les entrées sur le compte permettent encore de repérer des tensions de trésorerie. \Textcite{norden2010} observent des anomalies dans l'utilisation des lignes de crédit et les flux entrants avant le défaut. Nous croisons donc \varname{type_PM_PP} et \varname{has_engagement} pour former S1 et S2 chez les PM, S3 et S4 chez les PP, respectivement sans et avec engagement.
+
+Dans le cadre des notations internes, l'article~170 du \cite{crr2013}, paragraphes~1~a) et~3, prévoit de considérer les caractéristiques du débiteur et de l'opération. Pour les expositions de détail, il prévoit aussi des groupes suffisamment homogènes et fournis pour estimer et valider le risque. Le choix de quatre segments relève de notre étude. Sur les jeux de données étudiés par \textcite{bijak2012}, les grilles séparées n'apportent pas de gain substantiel face à une grille unique. Nous évaluons donc cet apport.
+
+Sur la période complète, les PM sans engagement (S1) représentent 184\,201 observations mensuelles, dont 1,09\,\% en défaut, contre 3,91\,\% sur les 128\,884 observations de S2. Chez les PP, le taux passe de 0,89\,\% en S3 (59\,437 observations) à 3,31\,\% en S4 (43\,839 observations).
+
+Parmi les clients, 5\,083 changent de segment au fil des mois. Nous retenons la première observation de chacun et stratifions le tirage par mois d'entrée et statut de défaut. L'apprentissage (60\,\%, 160\,329 clients) sert à préparer les variables, à former les groupes et à estimer les modèles. La validation (20\,\%, 53\,443 autres clients) compare leurs prédictions sur la même période. Le test (20\,\%, 53\,444 clients) reste réservé à l'évaluation finale. Ce tirage commun diffère des tirages propres à chaque score.
+
+\newpage
+\section{Exploration des segments}
+\label{sec:seg-exploration}
+
+\subsection{Profils des clients et fréquence du défaut}
+Nous décrivons les 161 variables restantes après exclusion des deux critères métier, de l'identifiant, du mois et de la cible. Nous comparons les distributions, les modalités et les taux de données manquantes. Un solde nul est une valeur observée. Un solde manquant est exclu du dénominateur de la proportion correspondante.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Segments métier dans l'échantillon d'apprentissage commun}
+\label{tab:seg-risque}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+ & Population & Clients & Défauts & Taux à 12 mois & Axe 1 & Axe 2\\
+\midrule
+S1 & PM sans engagement & 71\,456 & 801 & 1,12\,\% & $-2{,}55$ & $-1{,}42$\\
+S2 & PM avec engagement & 48\,955 & 1\,919 & 3,92\,\% & $-1{,}82$ & $+2{,}88$\\
+S3 & PP sans engagement & 23\,018 & 215 & 0,93\,\% & $+6{,}33$ & $-2{,}44$\\
+S4 & PP avec engagement & 16\,900 & 593 & 3,51\,\% & $+7{,}45$ & $+1{,}00$\\
+\bottomrule
+\end{tabular*}
+\notetab{Les deux dernières colonnes donnent les coordonnées moyennes des clients sur les deux premiers axes de l'AFDM.}
+\source
+\end{table}
+
+\begin{figure}[!ht]
+\centering
+\caption{Fonctionnement des comptes par segment, en part des clients renseignés}
+\label{fig:seg-profils}
+\includegraphics[width=.98\linewidth]{figures/seg_profils.pdf}
+\source
+\end{figure}
+
+Sur trois mois, 39,6\,\% des PP avec engagement ont connu au moins un jour débiteur, contre 10,4\,\% sans engagement. Chez les PM, les proportions atteignent 25,5\,\% et 5,9\,\%. En présence d'un engagement, le taux de défaut augmente de 2,80 points chez les PM et de 2,57 points chez les PP, avant arrondi. Dans chacune des quatre cohortes mensuelles, il dépasse 3\,\% avec engagement et reste inférieur à 1,4\,\% sans engagement.
+
+\subsection{Une segmentation challenger par K-means}
+\label{sec:seg-kmeans}
+K-means permet de chercher des profils sans imposer les quatre segments. La classification repose sur les axes d'une analyse factorielle de données mixtes (AFDM), construite sans la cible ni les deux critères métier. Nous comparons deux à sept classes avec dix initialisations par valeur de \(k\). Sur les mêmes trois tirages de 2\,500 clients, la silhouette moyenne atteint son maximum à trois classes (0,343), devant deux (0,323) et quatre (0,235). Elle mesure la cohésion et la séparation des classes. L'annexe~\ref{ann:seg-kmeans} examine leur correspondance avec nos segments et la sensibilité de ce résultat aux variables retenues.
+
+\newpage
+\subsection{AFDM, interprétation des axes et classification des profils}
+\label{sec:seg-afdm}
+Après exclusion des champs vides, constants, quasi constants et dupliqués, l'AFDM associe rangs standardisés et indicatrices pondérées. Les 138 variables actives produisent 207 colonnes (annexe~\ref{ann:seg-afdm}). L'axe~1 (10,37\,\% de l'inertie) reflète notamment la volatilité des soldes personnels et sépare en moyenne PM et PP. L'axe~2 (6,88\,\%) traduit l'activité des comptes professionnels. Les centres des segments avec engagement y sont positifs (tableau~\ref{tab:seg-risque}). Le plan ne restitue que 17,25\,\% de l'inertie et certaines variables, dont l'encours, révèlent indirectement le segment.
+
+\begin{figure}[!ht]
+\centering
+\caption{Premier plan de l'AFDM et projection UMAP des mêmes 20\,000 clients}
+\label{fig:seg-plans}
+\includegraphics[width=.83\linewidth]{figures/seg_afdm.pdf}\par
+\includegraphics[width=.83\linewidth]{figures/seg_umap.pdf}
+\source[tirage proportionnel aux segments sur l'apprentissage. À gauche, les segments métier. À droite, les classes de K-means.]
+\end{figure}
+
+Nous ajustons K-means sur les 28 axes qui restituent 60,22\,\% de l'inertie. UMAP projette ensuite les voisinages de 20\,000 clients sur deux dimensions à partir de ces mêmes axes, avec 30 voisins et une distance minimale de 0,25. Le graphe est déconnecté. Les distances entre îlots sont donc peu interprétables. L'annexe~\ref{ann:seg-umap} mesure la part des voisins préservés sur la carte.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Trois classes de K-means sur les 160\,329 clients d'apprentissage}
+\label{tab:seg-clusters}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrl@{}}
+\toprule
+Classe & Clients & Défauts & Taux & Caractéristique dominante\\
+\midrule
+C1 & 32\,971 & 556 & 1,69\,\% & Uniquement des PP, engagées ou non\\
+C2 & 123\,877 & 2\,854 & 2,30\,\% & 94,92\,\% de PM\\
+C3 & 3\,481 & 118 & 3,39\,\% & Huit historiques de défaut manquants\\
+\bottomrule
+\end{tabular*}
+\source
+\end{table}
+
+Sur la carte UMAP, les PP de S3 et S4 se côtoient et rejoignent majoritairement C1. C1 et C2 retrouvent en partie la forme juridique, mais comptent respectivement 43,30\,\% et 41,31\,\% de clients engagés. C3 traverse les quatre segments. Sans les huit historiques, la silhouette à trois classes tombe à 0,220 et favorise deux classes. Aucune fusion simple des segments métier ne reproduit les trois groupes.
+
+\newpage
+\section{Pertinence et validité statistique de la segmentation}
+\label{sec:seg-tests}
+Trois critères guident la décision. Il faut assez de défauts pour estimer chaque score, des écarts de risque après ajustement sur les facteurs retenus et un gain prédictif en validation pour justifier des modèles plus complexes.
+
+\subsection{Effectifs et précision des estimations}
+Nous retenons deux seuils de travail par score, 200 défauts et 10 défauts par pente estimée hors constante. Avec \(p\) pentes, il faut donc au moins \(\max(200,10p)\) défauts. Nous examinons aussi le repère plus prudent de 20 par pente. Ces ratios ne garantissent pas la précision des estimations \parencite{vansmeden2016}.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Volumétrie des échantillons des modèles finaux}
+\label{tab:seg-volumes}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
+\toprule
+ & Clients & Défauts & Variables & Pentes & Défauts par variable & Défauts par pente\\
+\midrule
+S1 & 96\,287 & 1\,124 & 8 & 21 & 140,5 & 53,5\\
+S2 & 67\,276 & 2\,768 & 7 & 18 & 395,4 & 153,8\\
+S3 & 23\,373 & 222 & 6 & 15 & 37,0 & 14,8\\
+S4 & 17\,332 & 612 & 6 & 6 & 102,0 & 102,0\\
+\bottomrule
+\end{tabular*}
+\notetab{Pour ce contrôle, nous reprenons les tirages des scores finaux. Les PM réunissent apprentissage et validation. Les PP utilisent l'apprentissage seul.}
+\source
+\end{table}
+
+Tous dépassent 20 défauts par variable finale. La discrétisation des six variables de S3 exige toutefois 15 pentes. Avec 222 défauts, S3 ne dépasse son minimum que de 22 et il lui en faudrait 78 de plus pour atteindre 20 par pente. S1 exige 210 défauts du fait de ses 21 pentes et en compte 1\,124. S2 et S4 disposent aussi de marges confortables.
+
+\subsection{Test du rapport de vraisemblance}
+Sur l'apprentissage commun, nous testons les taux bruts, puis les modèles emboîtés sur les facteurs finaux. Chaque facteur reçoit un même poids d'évidence (WoE) là où il est utilisé et zéro ailleurs. À partir du modèle commun \(M_C\), nous distinguons les constantes (\(M_0\)), puis aussi les pentes des facteurs partagés (\(M_1\)).
+
+\begin{table}[!ht]
+\centering\small
+\caption{Valeurs \(p\) des tests de segmentation}
+\label{tab:seg-lr}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Comparaison & Taux bruts & Constantes & Test conjoint & Pentes\\
+\midrule
+Ensemble des segments & $<0{,}001$ & $<0{,}001$ & $<0{,}001$ & 0,078\\
+Engagement chez les PM & $<0{,}001$ & $<0{,}001$ & $<0{,}001$ & 0,193\\
+Engagement chez les PP & $<0{,}001$ & $<0{,}001$ & $<0{,}001$ & --\\
+PM et PP sans engagement & 0,030 & 0,038 & 0,020 & 0,107\\
+PM et PP avec engagement & 0,030 & 0,086 & 0,086 & --\\
+\bottomrule
+\end{tabular*}
+\notetab{Correction de Holm par colonne pour les tests locaux. S4 ne partage aucun facteur final avec les autres grilles. Le tiret indique un test de pente impossible.}
+\source
+\end{table}
+
+Nous comparons le double du gain de log-vraisemblance à un \(\chi^2\) à 5\,\% (degrés de liberté égaux à l'écart de rang). Sur les 565,23 du test conjoint (\(M_C\) contre \(M_1\), 8 degrés de liberté), les constantes expliquent 555,33. L'effet de l'engagement persiste chez les PM et les PP après ajustement.
+
+La séparation PM/PP est plus fragile. Sans engagement, le test conjoint est significatif (\(p=0{,}020\)) mais l'écart brut n'est que de 0,19 point. Avec engagement, l'écart brut de 0,41 point est significatif avant ajustement, puis le test conjoint donne \(p=0{,}086\). Le maintien de S2 et S4 tient donc surtout à la nature des informations disponibles.
+
+Une fois les constantes distinguées, libérer les pentes n'ajoute que 9,90 pour cinq degrés de liberté (\(M_0\) contre \(M_1\), \(p=0{,}078\)). Nous ne rejetons pas leur égalité à 5\,\%. Ce résultat laisse ouverte la mutualisation de certains coefficients. Les cinq restrictions portent sur le solde à vue, le statut juridique, le délai depuis le dernier défaut et le retard maximal à 48 mois. Le solde est partagé par trois segments, ce qui représente deux restrictions. Pour S4, aucun facteur n'est partagé. Les comparaisons impliquant S4 portent donc uniquement sur les constantes, sans permettre de tester l'égalité des effets.
+
+\subsection{Pouvoir discriminant et choix final}
+\label{sec:seg-validation}
+Chaque client de validation reçoit le taux de défaut de son groupe en apprentissage. Pour K-means, le centre appris le plus proche détermine ce groupe. Le Gini, égal à \(2\,\mathrm{AUC}-1\), mesure la capacité à classer un défaillant devant un non-défaillant par risque décroissant. La perte logarithmique pénalise particulièrement les erreurs de prévision faites avec une forte confiance.
+
+\begin{figure}[!ht]
+\centering
+\caption{Comparaison des cinq découpages sur les 53\,443 clients de validation}
+\label{fig:seg-validation}
+\includegraphics[width=\linewidth]{figures/seg_validation.pdf}
+\notetab{Le Gini mesure ici le classement obtenu à partir des seuls taux de groupe. Une log-loss plus faible indique de meilleures probabilités. La dernière colonne indique le nombre de défauts du groupe le moins doté en apprentissage.}
+\source
+\end{figure}
+
+L'engagement seul donne un Gini de 29,83\,\% et la forme juridique seule 2,55\,\%. Leur croisement atteint 31,21\,\%, soit 1,38 point de plus que l'engagement seul, avec une baisse de log-loss de 0,000049. Pour juger de l'intérêt de pentes distinctes, nous appliquons ensuite les codages et les coefficients des régressions estimées en apprentissage. Passer de \(M_0\) à \(M_1\) apporte 0,16 point de Gini à S1 et 0,07 à S2. S3 perd 1,34 point sur 71 défauts de validation (intervalle apparié à 95\,\% de \(-1{,}92\) à \(-0{,}77\) point). Les prédictions de S4 restent identiques. Les listes de facteurs étant issues d'autres tirages, certains clients de validation ont pu contribuer à leur sélection initiale.
+
+\medskip
+Nous retenons les quatre segments pour le suivi du risque à douze mois. L'engagement porte l'essentiel du classement, tandis que la forme juridique aide à choisir les indicateurs interprétables. Les tests soutiennent surtout des niveaux de risque distincts. La priorité est de surveiller S3 et d'examiner le partage de certaines pentes avant de complexifier les grilles. K-means reste utile pour repérer les historiques incomplets.

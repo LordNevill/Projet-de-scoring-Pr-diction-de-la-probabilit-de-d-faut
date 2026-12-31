@@ -1,0 +1,73 @@
+\section{Analyse factorielle de données mixtes}
+\label{ann:seg-afdm}
+\subsection{Préparer des profils comparables}
+Le tableau~\ref{tab:seg-risque} situe chaque segment sur les deux premiers axes. Nous précisons ici comment les calculer et les interpréter (section~\ref{sec:seg-afdm}). Nous adaptons la pondération de \textcite{pages2004} en travaillant sur les rangs pour limiter l'influence des montants extrêmes.
+
+\subsubsection*{Périmètre et contrôles de qualité}
+Chaque client intervient une fois, selon le tirage de la section~\ref{sec:seg-principe}. Nous écartons l'identifiant, la date d'observation, la cible et les deux critères métier. Les transformations apprises sur ces 160\,329 clients sont appliquées telles quelles en validation.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Passage des variables décrites aux colonnes de l'AFDM}
+\label{tab:seg-codage}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Traitement & Variables & Colonnes actives\\
+\midrule
+Champ vide et constantes & 14 & 0\\
+Quasi-constantes (plus de 99,9\,\% d'une valeur) & 7 & 0\\
+Copie exacte et constante après imputation & 2 & 0\\
+Mesures quantitatives transformées en rangs & 121 & 121\\
+Variables qualitatives et dates regroupées & 17 & 86\\
+\midrule
+Total & 161 & 207\\
+\bottomrule
+\end{tabular*}
+\source[registre des transformations de l'AFDM sur l'échantillon d'apprentissage.]
+\end{table}
+
+\subsubsection*{Rangs, modalités et valeurs manquantes}
+Nous imputons les valeurs quantitatives absentes par la médiane observée. Le rang relatif d'une valeur est la proportion d'observations inférieures augmentée de la moitié de la proportion d'ex æquo. Nous centrons et réduisons ensuite ces rangs. Les nombreux soldes nuls reçoivent ainsi le même rang.
+
+Le code NAF est ramené à sa division. Pour le dernier défaut et le premier arriéré, nous distinguons les événements datant d'un an au plus, les événements plus anciens et l'absence de date. Les modalités de fréquence inférieure à 1\,\% sont regroupées. Si le regroupement représente moins de 0,1\,\% des clients, il rejoint la modalité majoritaire. Une modalité inconnue en validation rejoint aussi cette dernière.
+
+Pour une modalité \(m\) de fréquence \(f_m\), la colonne associée au client \(i\) vaut
+\[
+  z_{im}=\frac{\mathbf{1}\{x_i=m\}-f_m}{\sqrt{f_m}}.
+\]
+Le centrage mesure l'écart à la fréquence du portefeuille. Une modalité rare reçoit davantage de poids lorsqu'elle est présente, ce qui justifie le regroupement préalable.
+
+\newpage
+\subsection{Choisir les axes et comprendre leur contenu}
+Nous notons \(Z\) la matrice obtenue et \(n\) le nombre de clients. Les vecteurs propres de \(Z^\top Z/n\) fournissent les directions factorielles. La coordonnée sur l'axe \(j\) est \(Zv_j\) et la part d'inertie de cet axe est \(\lambda_j/\sum_\ell\lambda_\ell\). Nous projetons les clients de validation avec les mêmes vecteurs. Le signe d'un axe est conventionnel et n'ordonne pas les clients par risque.
+
+\begin{figure}[!ht]
+\centering
+\caption{Inertie individuelle et cumulée des 45 premiers axes}
+\includegraphics[width=.98\linewidth]{figures/seg_inertie.pdf}
+\notetab{La ligne horizontale indique le seuil de 60\,\% retenu pour cette exploration.}
+\source
+\end{figure}
+
+À 27 axes, l'inertie cumulée atteint 59,29\,\%. Le 28\textsuperscript{e} axe la porte à 60,22\,\%. Cette convention permet de réduire la dimension tout en conservant davantage d'information que le premier plan. Nous gardons l'échelle des coordonnées factorielles pour K-means et UMAP. Une nouvelle standardisation donnerait le même poids au premier et au dernier axe retenu.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Lecture des quatre premiers axes et position moyenne des segments}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+Axe & Variables marquantes & Inertie & S1 & S2 & S3 & S4\\
+\midrule
+1 & Soldes et activité personnels & 10,37\,\% & $-2{,}55$ & $-1{,}82$ & 6,33 & 7,45\\
+2 & Mouvements d'affaires et flux & 6,88\,\% & $-1{,}42$ & 2,88 & $-2{,}44$ & 1,00\\
+3 & Jours et montants débiteurs & 5,52\,\% & $-1{,}22$ & 1,74 & $-1{,}86$ & 2,66\\
+4 & Historiques de défaut & 4,14\,\% & $-0{,}41$ & 0,66 & $-0{,}45$ & 0,41\\
+\bottomrule
+\end{tabular*}
+\source[coordonnées et contributions calculées sur l'apprentissage commun.]
+\end{table}
+
+Sur le premier axe, les volatilités du solde à trois et cinq trimestres contribuent chacune pour environ 4,7\,\%. L'écart entre PM et PP reflète aussi la disponibilité des données personnelles. Le troisième axe oppose, en moyenne, les clients avec et sans engagement. Les jours débiteurs sur deux trimestres contribuent pour 5,25\,\% à cet axe.
+
+\subsubsection*{Une séparation sensible aux données disponibles}
+Les huit fenêtres de défaut passé représentent ensemble 65,76\,\% de la contribution au quatrième axe. Une même absence répétée sur huit champs peut donc peser fortement dans les distances. Nous réestimons l'AFDM sans ces fenêtres, puis sur un ensemble de 49 variables moins directement liées à l'affectation métier. Les résultats de ces deux contrôles figurent dans l'annexe~\ref{ann:seg-kmeans}.

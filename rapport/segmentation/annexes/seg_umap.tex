@@ -1,0 +1,66 @@
+\section{Lecture des voisinages avec UMAP}
+\label{ann:seg-umap}
+\subsection{Construire une carte commune}
+La figure~\ref{fig:seg-plans} compare deux projections des mêmes clients. Le premier plan de l'AFDM ne restitue que 17,25\,\% de l'inertie. Pour observer des voisinages qui dépendent aussi des axes suivants, nous utilisons la méthode UMAP (\emph{Uniform Manifold Approximation and Projection}) proposée par \textcite{mcinnes2018}. Elle vise à préserver les relations de proximité locale lors du passage à deux dimensions.
+
+\subsubsection*{Tirage et données d'entrée}
+Nous tirons sans remise 20\,000 clients, soit environ 12,5\,\% de l'apprentissage, avec une graine fixée à 12\,345. La stratification par segment maintient les proportions du portefeuille. Elle intervient uniquement dans le tirage. UMAP reçoit les 28 coordonnées factorielles de chaque client, sans étiquette métier, classe de K-means ni statut de défaut.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Clients représentés sur les cartes UMAP}
+\label{tab:seg-tirage}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Segment & C1 & C2 & C3 & Total & Part du tirage\\
+\midrule
+S1 & 0 & 8\,570 & 344 & 8\,914 & 44,57\,\%\\
+S2 & 0 & 6\,076 & 31 & 6\,107 & 30,54\,\%\\
+S3 & 2\,342 & 468 & 61 & 2\,871 & 14,36\,\%\\
+S4 & 1\,783 & 309 & 16 & 2\,108 & 10,54\,\%\\
+\midrule
+Ensemble & 4\,125 & 15\,423 & 452 & 20\,000 & 100,00\,\%\\
+\bottomrule
+\end{tabular*}
+\notetab{Les parts sont arrondies. Les classes ont été formées sur tout l'apprentissage avant le tirage.}
+\source
+\end{table}
+
+\subsubsection*{Du graphe de voisinage à la projection}
+Pour chaque client, UMAP recherche les profils proches selon la distance euclidienne sur les 28 axes. Les distances sont converties en poids de voisinage adaptés à la densité locale. Les relations sont ensuite symétrisées pour construire un graphe. Le placement dans le plan est optimisé pour rapprocher les points fortement reliés tout en limitant les rapprochements artificiels.
+
+Le paramètre \varname{n_neighbors} vaut 30. Il règle l'échelle à laquelle les profils sont comparés. Une valeur plus petite privilégierait des détails plus locaux. Le paramètre \varname{min_dist} vaut 0,25. Il règle la concentration des points dans le plan, sans imposer de seuil de risque ni de frontière entre classes. La graine et le calcul sur un seul fil d'exécution rendent la projection reproductible dans le même environnement.
+
+Le graphe obtenu comporte plusieurs composantes connexes. La disposition relative de deux îlots éloignés est donc fragile. Les axes UMAP n'ont pas d'unité économique. L'aire apparente d'un nuage ne mesure ni son effectif ni sa contribution au défaut. Les effectifs se lisent dans le tableau~\ref{tab:seg-tirage}.
+
+\newpage
+\subsection{Comparer les profils et contrôler la projection}
+Les quatre vues ci-dessous conservent les mêmes coordonnées et la même échelle. Seul le segment mis en couleur change. Ce procédé évite que les points des groupes les plus nombreux masquent les autres clients. Les barres indiquent la répartition des clients affichés entre C1, C2 et C3.
+
+\begin{figure}[!ht]
+\centering
+\caption{Une projection unique, quatre lectures par segment métier}
+\includegraphics[width=\linewidth]{figures/seg_umap_segments.pdf}
+\source[échantillon de 20\,000 clients en apprentissage. Les autres segments apparaissent en gris.]
+\end{figure}
+
+Les PM sans engagement occupent notamment la grande zone centrale basse. Les PM avec engagement se concentrent dans plusieurs îlots distincts. Pourtant, C2 rassemble 96,1\,\% des premières et 99,5\,\% des secondes dans le tirage. Des différences locales peuvent donc exister au sein d'une même classe de K-means. À droite, les deux populations de PP occupent des zones voisines. Elles forment ensemble les 4\,125 clients de C1. Les 452 clients de C3 sont répartis entre les quatre segments.
+
+\subsubsection*{Combien de voisins retrouve-t-on dans le plan ?}
+Pour chaque client \(i\), nous recherchons ses 30 plus proches voisins parmi les 19\,999 autres clients du tirage. Nous comparons l'ensemble \(N_{28}(i)\) calculé dans les 28 dimensions à celui du plan \(N_2(i)\). Le rappel individuel est la proportion \(\lvert N_{28}(i)\cap N_2(i)\rvert/30\). Nous répétons ce contrôle pour le premier plan factoriel et pour UMAP.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Part moyenne des 30 voisins initiaux retrouvés dans chaque plan}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Projection & S1 & S2 & S3 & S4 & Ensemble\\
+\midrule
+AFDM, axes 1 et 2 & 8,60\,\% & 7,11\,\% & 6,32\,\% & 4,54\,\% & 7,39\,\%\\
+UMAP & 45,08\,\% & 53,66\,\% & 32,07\,\% & 31,08\,\% & 44,36\,\%\\
+\bottomrule
+\end{tabular*}
+\source[distances euclidiennes calculées sur le même tirage, en excluant le client lui-même.]
+\end{table}
+
+UMAP conserve en moyenne 13,3 voisins sur 30, contre 2,2 pour le premier plan de l'AFDM. Le gain est présent dans chaque segment, mais S4 retrouve moins d'un tiers de ses voisins initiaux. Cette mesure évalue la fidélité locale sur les points projetés. Elle ne valide ni le nombre de classes, ni la prévision du défaut sur de nouveaux clients. La section~\ref{sec:seg-validation} compare les découpages sur les clients de validation.

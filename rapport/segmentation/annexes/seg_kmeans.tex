@@ -1,0 +1,61 @@
+\section{La segmentation challenger par K-means}
+\label{ann:seg-kmeans}
+\subsection{Choisir le nombre de classes}
+La section~\ref{sec:seg-kmeans} retient trois classes. Pour comprendre ce choix, nous comparons les distances entre les profils sur les 28 axes de l'AFDM (annexe~\ref{ann:seg-afdm}). Ni l'étiquette métier ni la cible de défaut ne participent au calcul des centres.
+
+\subsubsection*{Critère d'ajustement et silhouette}
+Pour chaque nombre de groupes \(k\), nous cherchons des classes \(C_g\) et des centres \(\mu_g\) qui minimisent l'inertie interne
+\[
+  W_k=\sum_{g=1}^k\sum_{i\in C_g}\|x_i-\mu_g\|^2,
+\]
+où \(x_i\) désigne les 28 coordonnées du client. L'algorithme alterne affectation au centre le plus proche et mise à jour des moyennes. Parmi dix initialisations, nous gardons celle de plus faible inertie. L'inertie tend à diminuer avec le nombre de classes. Il faut donc un second critère pour choisir \(k\).
+
+Nous utilisons la silhouette de \textcite{rousseeuw1987}. Pour un client \(i\), \(a_i\) est la distance moyenne aux autres membres de sa classe et \(b_i\) la plus petite distance moyenne aux membres d'une autre classe. La silhouette \(s_i=(b_i-a_i)/\max(a_i,b_i)\) est proche de 1 quand l'affectation est nette, proche de zéro à la frontière et négative quand une autre classe est plus proche en moyenne.
+
+\begin{figure}[!ht]
+\centering
+\caption{Inertie par client et silhouette pour deux à sept classes}
+\includegraphics[width=.95\linewidth]{figures/seg_silhouette.pdf}
+\notetab{Les barres verticales indiquent l'écart type entre les trois tirages de 2\,500 clients.}
+\source
+\end{figure}
+
+Les centres sont estimés sur les 160\,329 clients d'apprentissage. Le calcul des distances pour la silhouette utilise les mêmes trois sous-échantillons pour chaque \(k\). L'écart type entre tirages mesure la variation liée à cette approximation, sans évaluer la sensibilité à de nouvelles cohortes.
+
+La silhouette moyenne atteint 0,343 à trois classes, contre 0,323 à deux et 0,235 à quatre. L'écart entre deux et trois reste modeste. La solution à trois classes est retenue pour décrire les profils. Les centres estimés sont ensuite figés pour affecter les 53\,443 clients de validation.
+
+\newpage
+\subsection{Les classes reproduisent-elles une fusion métier ?}
+Le tableau~\ref{tab:seg-clusters} décrit les trois classes. Nous examinons ici comment les clients de chaque segment s'y répartissent. Par exemple, 96,4\,\% des S1 et 99,4\,\% des S2 rejoignent C2. Dans l'autre sens, C2 accueille aussi 6\,293 PP. De même, C1 réunit 81,2\,\% des S3 et 84,5\,\% des S4.
+
+\begin{figure}[!ht]
+\centering
+\caption{Correspondance entre les quatre segments et les trois classes}
+\includegraphics[width=.97\linewidth]{figures/seg_flux.pdf}
+\source[apprentissage commun. La largeur des rubans est proportionnelle aux effectifs.]
+\end{figure}
+
+Nous étudions les six fusions possibles de deux segments métier. L'indice de Rand ajusté (ARI) compare les paires de clients regroupées ou séparées par les deux partitions. Il vaut 1 pour des partitions identiques et avoisine zéro lorsque l'accord est proche de celui attendu par hasard. Pour le taux d'accord, nous apparions les étiquettes en maximisant les correspondances sur l'apprentissage, puis conservons cet appariement en validation.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Comparaison des six fusions aux classes de K-means}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Fusion & ARI apprentissage & ARI validation & Accord en validation\\
+\midrule
+S1 et S2 & 0,758 & 0,763 & 85,33\,\%\\
+S3 et S4 & 0,350 & 0,348 & 63,49\,\%\\
+S2 et S4 & 0,229 & 0,225 & 54,71\,\%\\
+S2 et S3 & 0,194 & 0,193 & 54,54\,\%\\
+S1 et S4 & 0,175 & 0,173 & 56,11\,\%\\
+S1 et S3 & 0,121 & 0,125 & 54,46\,\%\\
+\bottomrule
+\end{tabular*}
+\source
+\end{table}
+
+La fusion des PM donne le meilleur accord, en partie parce qu'elles sont majoritaires. Elle laisserait pourtant S3 et S4 séparés alors que C1 mélange ces deux segments. En outre, les 3\,481 clients de C3 proviennent des quatre segments. Les huit historiques manquent aussi chez les 1\,079 clients de C3 en validation.
+
+\subsubsection*{Sensibilité au choix des variables}
+Sans les huit historiques, la silhouette atteint 0,328 à deux groupes et 0,220 à trois. Si l'on impose trois groupes, la fusion la plus proche réunit alors S3 et S4. Sur les 49 variables du périmètre restreint, l'ARI entre les trois classes et les quatre segments tombe à \(-0{,}002\) en validation. Une partie de la concordance provient donc des informations disponibles selon le type de client.
