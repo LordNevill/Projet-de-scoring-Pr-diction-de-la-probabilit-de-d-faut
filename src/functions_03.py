@@ -1,5 +1,7 @@
 """Fonctions du segment 3 : personnes physiques (PP) sans engagement."""
 
+from perimetre import TECHNIQUES, dates_en_texte, motifs_retrait
+
 import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency
@@ -12,7 +14,7 @@ DATE = "datdelhis"
 DATES = ["DATE_DERNIER_DFO", "DATE_SAIN", "DATE_PREMIER_ARR"]
 GRAINE = 12345
 # colonnes qui ne sont jamais des variables explicatives
-A_EXCLURE = [ID, DATE, CIBLE, "type_PM_PP", "has_engagement", "code_marche_v2", "CODNAF2"]
+A_EXCLURE = sorted(TECHNIQUES)
 MIN_EFFECTIF = 30  # en dessous, un taux de défaut n'est pas affiché
 
 
@@ -23,10 +25,8 @@ SOLDES_TRIM = ["CRTAD_AG_SOLDE_T", "CRTAD_AG_SOLDE_T1", "CRTAD_AG_SOLDE_T2",
                "CRTAD_AG_SOLDE_T3", "CRTAD_AG_SOLDE_T4"]
 NOUVELLES = ["retard_max_12m", "retard_max_48m", "nb_fenetres_retard", "incident_48m",
              "tresorerie_en_mois_ca", "poids_debits", "ecart_activite", "volatilite_relative_solde",
-             "montant_par_ecriture", "couverture_decouvert", "part_jours_debiteurs"]
-# testées puis écartées à l'étape 6 : tendance_retard (doublon de retard_max_12m),
-# perte_tresorerie_en_mois_ca (aucun écart de risque hors manquants), part_ca_chez_lcl (CA jamais déclaré),
-# choc_activite (risque en U, remplacée par ecart_activite = |choc_activite - 1|)
+             "montant_par_ecriture", "couverture_decouvert", "part_jours_debiteurs",
+             "tendance_retard", "perte_tresorerie_en_mois_ca", "part_ca_chez_lcl", "choc_activite"]
 
 # sens attendu, fixé avant de voir les résultats : le risque augmente ou diminue avec la variable
 SENS_ATTENDU = {"retard_max_12m": "hausse", "retard_max_48m": "hausse", "nb_fenetres_retard": "hausse",
@@ -100,7 +100,7 @@ def preparer_variables(data):
         X["mois_depuis_" + col] = (observation.dt.year - X[col].dt.year) * 12 + (
             observation.dt.month - X[col].dt.month
         )
-    X = X.drop(columns=DATES)
+    dates_en_texte(X)
 
     # textes : espaces en trop retirés, texte vide = manquant
     for col in X.select_dtypes(include="object").columns:
@@ -135,21 +135,8 @@ def resume(echantillons):
 
 
 def colonnes_inutiles(X):
-    """Colonnes vides, constantes ou copies exactes d'une autre, avec le motif."""
-    motifs = {}
-    gardees = []
-    for col in X.columns:
-        if X[col].isna().all():
-            motifs[col] = "vide"
-        elif X[col].nunique(dropna=False) == 1:
-            motifs[col] = "constante"
-        else:
-            copie = next((c for c in gardees if X[col].equals(X[c])), None)
-            if copie is None:
-                gardees.append(col)
-            else:
-                motifs[col] = "copie de " + copie
-    return pd.Series(motifs, name="motif")
+    """Retirer uniquement les colonnes vides, constantes ou identiques."""
+    return pd.Series(motifs_retrait(X), name="motif", dtype=object)
 
 
 def qualite(X, y):
@@ -262,7 +249,13 @@ def creer_variables(data):
     decouvert = X["CRTOC_AG_LIGDEB_IND_0015"].abs()
     X["tresorerie_en_mois_ca"] = ratio(X["solde_DAV_moyen"], mvt_12m)
     X["poids_debits"] = ratio(decouvert, X["CRTOC_AG_LIGCRE_IND_0009"])
-    X["ecart_activite"] = (ratio(X["CRTOC_IND_0010"], mvt_12m) - 1).abs()
+    # Conserver aussi les quatre indicateurs étudiés dans le notebook.
+    X["tendance_retard"] = arr_12.iloc[:, :2].max(axis=1) - arr_12.iloc[:, 2:].max(axis=1)
+    X["perte_tresorerie_en_mois_ca"] = ratio(
+        X[SOLDES_TRIM[1:]].max(axis=1) - X["CRTAD_AG_SOLDE_T"], mvt_12m)
+    X["part_ca_chez_lcl"] = ratio(12 * mvt_12m, X["MNT_HA102"])
+    X["choc_activite"] = ratio(X["CRTOC_IND_0010"], mvt_12m)
+    X["ecart_activite"] = (X["choc_activite"] - 1).abs()
     X["volatilite_relative_solde"] = ratio(X["SOLDE_VOLATILITE_5T"], X[SOLDES_TRIM].mean(axis=1).abs())
     X["montant_par_ecriture"] = ratio(3 * X["CRTOC_AG_MVTAFF_2T_IND_0010"], X["CRTAD_AG_NBECR_A"])
 
@@ -291,7 +284,7 @@ def apercu_variables(X, y, colonnes):
         "pct_non_nul": [100 * (X[c].fillna(0) != 0).mean() for c in colonnes],
         "nb_valeurs": [X[c].nunique() for c in colonnes],
         "gini_univarie": [gini_univarie(X[c], y) for c in colonnes],
-        "IV": [iv(X[c], y) for c in colonnes],
+        "IV": [iv(X[c], y) if X[c].notna().any() else np.nan for c in colonnes],
     }, index=colonnes)
     return tab.round(3).sort_values("IV", ascending=False)
 
@@ -301,7 +294,7 @@ def apercu_variables(X, y, colonnes):
 FAMILLES = [
     ("incidents", ["Dfo_max_", "NBJ_ARR_SS", "mois_depuis_DATE_DERNIER_DFO", "mois_depuis_DATE_PREMIER_ARR",
                    "mois_depuis_DATE_SAIN", "anciennete_jour_sain", "CAUSE_SAIN", "CODITDBDF_",
-                   "retard_max_", "nb_fenetres_retard", "incident_48m", "TOTAL_LITIGES", "RATIO_LITIGES"]),
+                   "retard_max_", "nb_fenetres_retard", "incident_48m", "tendance_retard", "TOTAL_LITIGES", "RATIO_LITIGES"]),
     ("epargne", ["ENCOURS_PAR", "CRTAE_AG_SLDEPA", "MNTAUTCRT_AG_EPTE", "CRTAD_IND_0205", "CRTAV_IND_0165",
                  "CRTAT_IND_0205", "TOTAL_TITRES", "TOTAL_EPS", "PART_EPARGNE", "RATIO_MOUV_AFF_SUR_EPARGNE",
                  "RATIO_SOLDE_MOYEN_SUR_EPARGNE", "couverture_decouvert"]),
@@ -313,7 +306,8 @@ FAMILLES = [
                "volatilite_relative_solde"]),
     ("activite", ["CRTOC_AG_LIGCRE", "CRTOC_IND_0010", "CRTOC_MOY_MVTAFF", "CRTOC_AG_MVTAFF", "CRTAD_AG_MVTAFF",
                   "MVTAFF_", "CRTOC_TOK", "RATIO1_PRO", "CRTAD_IND_0042", "CRTAD_AG_NBECR", "NBECR_",
-                  "RATIO_ECR", "MNT_HA102", "ecart_activite", "montant_par_ecriture"]),
+                  "RATIO_ECR", "MNT_HA102", "ecart_activite", "montant_par_ecriture",
+                  "part_ca_chez_lcl", "choc_activite", "perte_tresorerie_en_mois_ca"]),
     ("credit", ["NB_CCT", "TX_UTIL_CCT", "CRTAR_IND", "CRTPI_IND", "engagement", "nb_credit", "nb_PGE"]),
     ("profil", ["ANCIENNETE_modif", "CODETAJUR", "naf_division", "naf_section", "nb_", "flag_"]),
 ]
@@ -453,12 +447,19 @@ def multicolinearite(X):
     """
     num = X.select_dtypes(include="number")
     rangs = num.rank()
+    # Le VIF n'est défini que sur des rangs variables. Pas de mutation de X.
+    rangs = rangs.loc[:, rangs.nunique() > 1]
+    num = num[rangs.columns]
     rangs = rangs.fillna(rangs.median())
     R = rangs.corr().to_numpy()
     valeurs, vecteurs = np.linalg.eigh(R)  # valeurs propres croissantes
     vif = pd.DataFrame({"VIF": np.diag(np.linalg.pinv(R)),
                         "pct_renseigne": 100 * num.notna().mean()}, index=num.columns)
-    kappa = np.sqrt(valeurs.max() / valeurs.min())
+    if valeurs.min() <= 1e-12:
+        vif.loc[(np.abs(vecteurs[:, valeurs <= 1e-12]) > 1e-7).any(axis=1), "VIF"] = np.inf
+        kappa = np.inf
+    else:
+        kappa = np.sqrt(valeurs.max() / valeurs.min())
     direction = pd.Series(vecteurs[:, 0], index=num.columns)
     direction = direction[direction.abs().sort_values(ascending=False).index]
     return vif.sort_values("VIF", ascending=False).round(2), round(kappa, 1), direction.round(3)
@@ -869,9 +870,15 @@ def selection_pas_a_pas(X, y, X_valid, y_valid, regles, ordre):
     retenues, historique = [], []
     res0 = ajuster_lr(pd.DataFrame(index=X.index), y)  # modèle constant
     for v in ordre:
+        if len(libelles_ordonnes(regles[v])) < 2:
+            historique.append({"variable": v, "decision": "rejetée", "motif": "classe unique"})
+            continue
         essai, fusions, motif = dict(regles), [], None
         while True:
             D = indicatrices(X, essai, retenues + [v])
+            if np.linalg.matrix_rank(np.column_stack([np.ones(len(D)), D])) < D.shape[1] + 1:
+                motif = "indicatrices linéairement dépendantes"
+                break
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 try:
@@ -886,7 +893,7 @@ def selection_pas_a_pas(X, y, X_valid, y_valid, regles, ordre):
             D_sans = indicatrices(X, essai, retenues)
             res_sans = ajuster_lr(D_sans, y) if retenues else res0
             p_lr = chi2.sf(2 * (res.llf - res_sans.llf), D.shape[1] - D_sans.shape[1])
-            if p_lr >= SEUIL_P:
+            if not np.isfinite(p_lr) or p_lr >= SEUIL_P:
                 motif = f"rapport de vraisemblance non significatif (p = {p_lr:.3f})"
                 break
             problemes = controles(res, D, retenues + [v])

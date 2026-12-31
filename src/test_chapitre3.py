@@ -11,6 +11,12 @@ class TestPreparation(unittest.TestCase):
         for i in range(1,5):
             self.assertTrue(sources(i))
 
+    def test_segment_4_v2(self):
+        code = sources(4)
+        self.assertIn("preparer_segment4(", code[13])
+        self.assertIn("verifier_perimetre(", code[46])
+        self.assertIn("discretiser(app, variables)", code[40])
+
     def test_parts_et_zeros(self):
         x=pd.Series([0.,0.,0.,1.,2.,3.,4.,5.,6.,np.nan])
         y=pd.Series([0,0,0,0,0,0,1,1,1,1])

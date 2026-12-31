@@ -75,11 +75,13 @@ class TestSegmentation(unittest.TestCase):
             path = next(Path(__file__).parent.glob(motif))
             return json.loads(path.read_text(encoding="utf8"))["cells"]
 
+        # Les LR du rapport portent sur la version publiée des scores. Les nouvelles
+        # exécutions des notebooks peuvent changer les coefficients et les facteurs.
+        archive = Path(__file__).resolve().parents[1] / "rapport/chapitre3/coefficients_pm_reference.json"
+        coefficients = pd.read_json(archive)
         for i in [1, 2]:
-            cellules_pm = cellules(f"0{i}_segment*.ipynb")
-            t = next(c for c in cellules_pm if "X_app = indicatrices(" in "".join(c["source"]))
-            sortie = "".join("".join(o.get("text", [])) for o in t["outputs"])
-            noms = re.findall(r"^([a-zA-Z0-9_]+)_c[0-9]+\s+", sortie, re.M)
+            termes = coefficients.loc[coefficients.segment.eq(i), "indicatrice"]
+            noms = [re.fullmatch(r"(.+)_c[0-9]+", v).group(1) for v in termes if v != "const"]
             self.assertEqual(list(dict.fromkeys(noms)), seg.MODELES[i])
             self.assertEqual(Counter(noms), seg.COLONNES_LOGIT[i])
 

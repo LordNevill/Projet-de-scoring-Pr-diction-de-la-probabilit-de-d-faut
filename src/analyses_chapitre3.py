@@ -2,7 +2,6 @@
 import sys
 import numpy as np
 import pandas as pd
-from scipy.stats import chi2_contingency
 from statsmodels.stats.proportion import proportion_confint
 from preparer_chapitre3 import OUT, ROOT, MODELES, pm
 
@@ -86,9 +85,9 @@ def afdm(c,y):
 
 def sensibilite(i,d,out):
     y=d['y'].astype(int)
-    # Sensibilité à la présélection. En S4 inclure aussi la part MLT du modèle final.
+    # Comparaison avec les seules variables des grilles de référence.
     s=out['discret']
-    pool=s.loc[s.preselection|s.modele,'variable'].tolist()
+    pool=s.loc[s.modele & (s.k>1),'variable'].tolist()
     a=afdm(d['cl'][pool],y)
     out['axes_restreints']=a['contrib']
     out['inertie_restreinte']=a['spectre']
@@ -102,7 +101,7 @@ def sensibilite(i,d,out):
     labels=[]
     for v in d['cl']:
         r=d['rules'][v]
-        if i<=2:
+        if i!=3:
             mapping={}
             edges=[-np.inf,*r['bornes'],np.inf]
             for k,cl in r['numero'].items():
@@ -115,14 +114,11 @@ def sensibilite(i,d,out):
                     l,h=edges[k:k+2]
                     txt=f"]{l} ; {h}]" if r['sens']==1 else f"[{-h} ; {-l}["
                 if r['manquant']==k: txt+=' + manquant'
-                mapping[str(cl)]=txt
-        elif i==3:
-            mapping={c:c for c in r['libelles'].values()}
+                # Plusieurs intervalles peuvent avoir été fusionnés dans S4 v2.
+                cle=str(cl)
+                mapping[cle]=' ∪ '.join(filter(None,[mapping.get(cle),txt]))
         else:
-            mapping={str(c):str(c) for c in d['cl'][v].unique()}
-            for j,c in enumerate(r.get('labels',[])):
-                left,right=r['edges'][j:j+2]
-                mapping[c]=f"]{left} ; {right}]"+(" hors zéro" if r['zero'] else "")
+            mapping={c:c for c in r['libelles'].values()}
         for k,txt in mapping.items():labels.append(dict(variable=v,classe=k,definition=txt))
     out['discret_classes']=out['discret_classes'].merge(pd.DataFrame(labels),how='left',on=['variable','classe'],validate='one_to_one')
     assert out['discret_classes'].definition.notna().all()
@@ -159,19 +155,23 @@ def analyse(i):
         out[phase+'_classes']=pd.concat(detail,ignore_index=True)
     s=out['discret']
     active=s.loc[s.k>1,'variable'].tolist()
-    scope=d['scope'] if i!=4 else s.dropna(subset=['IVv']).head(15).variable.tolist()
-    s['preselection']=s.variable.isin(scope)
+    assert set(d['scope']) == set(s.variable), "Périmètre incomplet, rejouer la préparation"
+    # L'AFDM et le V de Cramér exigent plusieurs classes. Le descriptif reste exhaustif.
     c=d['cl'][active]
     assert set(MODELES[i])<=set(active)
-    print(i,len(active),len(scope),set(MODELES[i])-set(scope),flush=True)
+    print(i,len(active),len(s),flush=True)
     out.update(afdm(c,y))
-    # Contrôle des associations entre variables, pour l'annexe.
     data=[]
-    for a,v in enumerate(scope):
-        for w in scope[:a]:
-            tab=pd.crosstab(c[v],c[w])
-            ct=chi2_contingency(tab,correction=False)[0]
-            data.append((v,w,np.sqrt(ct/(len(c)*(min(tab.shape)-1)))))
+    codes={v:pd.factorize(c[v]) for v in active}
+    for a,v in enumerate(active):
+        x,lx=codes[v]
+        for w in active[:a]:
+            z,lz=codes[w]
+            n,m=len(lx),len(lz)
+            tab=np.bincount(x*m+z,minlength=n*m).reshape(n,m)
+            attendu=np.outer(tab.sum(axis=1),tab.sum(axis=0))/len(c)
+            ct=((tab-attendu)**2/attendu).sum()
+            data.append((v,w,np.sqrt(ct/(len(c)*(min(n,m)-1)))))
     out['liaisons']=pd.DataFrame(data,columns=['x','y','V']).sort_values('V',ascending=False)
     for name in ['brut','discret','spectre','contrib','centres','liaisons']:
         print(name,out[name].head(2).round(3).to_string(index=False),flush=True)
@@ -183,17 +183,17 @@ def exporter():
     from openpyxl.utils import get_column_letter
     res={i:pd.read_pickle(OUT/f'res{i}.pkl') for i in range(1,5)}
     (ROOT/'rapport/chapitre3').mkdir(parents=True,exist_ok=True)
-    with pd.ExcelWriter(ROOT/'rapport/chapitre3/diagnostics_chapitre_3.xlsx',engine='openpyxl') as wb:
+    with pd.ExcelWriter(ROOT/'rapport/chapitre3/diagnostics_avant_modelisation_v2.xlsx',engine='openpyxl') as wb:
         doc=wb.book.create_sheet("Lecture")
         guide=[
           ("Chapitre 3", "Analyse descriptive et préparation des variables"),
           ("Périmètre", "Première observation par client et par segment. Chaque ligne de résultats porte sur un groupe de clients."),
           ("Données initiales", "Tirage d’apprentissage de 60 % dans chaque segment. La feuille brut précède la création des indicateurs."),
-          ("Classes", "S1 et S2 réunissent apprentissage et validation. S3 et S4 conservent une validation distincte. Aucune ligne de test."),
-          ("brut / brut_classes", "Distribution des 390 variables par segment et statistiques sur les groupes exploratoires. NR désigne une absence."),
+          ("Classes", "S1, S2 et S4 v2 réunissent apprentissage et validation. Seul S3 conserve une validation distincte. Aucune ligne de test."),
+          ("brut / brut_classes", "Distribution des variables par segment et statistiques sur les groupes exploratoires. NR désigne une absence."),
           ("solde_compare", "Quintiles de solde non nul et classe zéro dans chaque segment. Cette convention est propre à la figure 3.1."),
-          ("discret", "233 variables découpées dont 206 non constantes. Le champ modele repère les facteurs entrant dans la logistique."),
-          ("discret_classes", "923 classes avec leurs bornes, effectifs, défauts, intervalles de Wilson, poids et contributions à l’IV avant sélection."),
+          ("discret", "Toutes les variables préparées. Le champ modele repère les facteurs des régressions observées après sélection."),
+          ("discret_classes", "Classes avec leurs bornes, effectifs, défauts, intervalles de Wilson, poids et contributions à l’IV avant sélection."),
           ("n, d, part, taux", "Effectif, défauts, part de population et fréquence du défaut. Les suffixes _v renvoient à la validation."),
           ("bas, haut", "Bornes de l’intervalle de Wilson à 95 % sur le taux, à découpage fixé. La sélection des seuils ajoute de l’incertitude."),
           ("absents, zero, dominante", "Part manquante sur tous les clients. Zéros et valeur dominante parmi les clients renseignés. Parts et taux en %."),
@@ -201,9 +201,9 @@ def exporter():
           ("WoE, iv, IV, IVv", "Logarithme du rapport des parts de sains et de défaillants avec correction 0,5. iv est la contribution, IV leur somme et IVv la valeur en validation."),
           ("spectre / contrib", "AFDM par segment sur toutes les variables à deux classes ou plus. Inerties et contributions exprimées en %."),
           ("modalites / centres", "F1 à F4 sont les centres des modalités par axe standardisé. C1 à C4 mesurent les contributions. Le statut de défaut intervient après projection."),
-          ("liaisons", "V de Cramér sans correction de continuité pour chaque paire des listes présélectionnées."),
-          ("Feuilles restreintes", "AFDM recalculée sur la réunion des variables présélectionnées et des variables des scores finaux. Voir annexe B.5."),
-          ("S4", "Les 15 premières IV ne sont pas la liste finale. La part à moyen et long terme est au rang 21. Les 6 facteurs finaux sont indiqués dans discret."),
+          ("liaisons", "V de Cramér sans correction de continuité pour chaque paire de variables à plusieurs classes."),
+          ("Feuilles restreintes", "AFDM recalculée sur les variables des régressions observées après sélection."),
+          ("S4", "Les variables sources et les indicateurs construits sont analysés ensemble, indépendamment du rang d’IV."),
         ]
         for row in guide: doc.append(row)
         doc.column_dimensions['A'].width=33

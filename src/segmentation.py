@@ -18,8 +18,9 @@ GRAINE = 12345
 CONTRASTES = {"Global": (1, 2, 3, 4), "PM / PP sans": (1, 3), "PM / PP avec": (2, 4),
               "Engagement PM": (1, 2), "Engagement PP": (3, 4)}
 NOMS = {1: "PM sans", 2: "PM avec", 3: "PP sans", 4: "PP avec"}
+# Modèles de référence du rapport publié, avant élargissement du périmètre.
 # Nombre de colonnes par facteur dans les matrices finales, hors constante.
-# S1 et S2 : X_app (tables de coefficients des notebooks 01 et 02).
+# S1 et S2 : X_app (archive rapport/chapitre3/coefficients_pm_reference.json).
 # S3 : D_train issu de regles_lr, vérifié sur modele.model.exog_names.
 # S4 : X_train_final construit avec features_finales du notebook optimisé.
 COLONNES_LOGIT = {

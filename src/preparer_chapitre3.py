@@ -1,35 +1,41 @@
 """Rejoue uniquement les étapes de préparation des quatre notebooks, en lecture seule."""
 from pathlib import Path
-import ast
 import contextlib
 import hashlib
 import io
 import json
-import re
 import sys
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import roc_auc_score
 
+from perimetre import perimetre, verifier_perimetre, dates_en_texte
 import functions_pm as pm
 import functions_03 as f
-from segmentation import MODELES
+import functions_04 as pp4
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'data/controle/chapitre3'
 OUT.mkdir(exist_ok=True, parents=True)
 SAS = ROOT / 'data/_01_99__ensai_pro_final.sas7bdat.gz'
+# Facteurs observés après estimation, utilisés seulement pour les comparaisons
+# du chapitre 3. Le chapitre 1 publié garde ses propres grilles historiques.
+MODELES = {
+    1: ['solde_DAV_moyen', 'anciennete_jour_sain_M0', 'poids_debits', 'CODETAJUR', 'tresorerie_en_mois_ca', 'naf_division', 'retard_max_48m', 'mois_depuis_DATE_DERNIER_DFO'],
+    2: ['solde_DAV_moyen', 'engagement_DAV', 'decouvert_en_mois_ca', 'ARR_GDT', 'part_court_terme', 'poids_debits', 'CRTOC_AG_NBJDEB_2T_IND_0015', 'CODNAF2', 'mois_depuis_DATE_DERNIER_DFO'],
+    3: ['CODNAF2', 'solde_DAV_moyen', 'MINSOLDE_PAR', 'retard_max_48m', 'couverture_decouvert', 'CRTOC_AG_MVTAFF_IND_0010', 'SOLDE_RATIO_T_vs_HIST'],
+    4: ['solde_crediteur', 'engagement_DAV', 'nb_fenetres_arr_actives', 'retard_max_48m', 'part_court_terme', 'CRTAD_AG_SOLDE_T', 'CODNAF2', 'NB_CCT_PRO', 'defaut_12m'],
+}
 # Index et empreintes des seules cellules de calcul employées. Pas d'exécution de
 # graphiques, d'exports, de modèles ou de cellules non vérifiées.
 CELLS = {1:[13,35,37,40,45],2:[13,35,37,40,45],
-         3:[26,31,34,42,49,52,58,64,65,74,79,83,90,96,97,98,103,104,106,107],
-         4:[6,11,12,15,*range(36,47),48,50]}
-DIGEST = {1: 'be8f60f7f7254f4e616f428a9978146fb523930a925d9dd7978d1827ccfad989', 2: 'd93546f4d23b91f1ddf8e8f5eb29d78755f4aed421e859715a1cb2c827f2a934', 3: '076b93ba0387ed42e638e47ea1a4e380fe449fa26bb8d6456309d6768013fa18', 4: '210add82482f0ad2b38704b44be3625f2b5152b2878cba19f0aa5701e24be1bd'}
+         3:[26,31,58,64,97,103,106,107],
+         4:[13,35,37,40,46]}
+DIGEST = {1: '371f6acdb48798b6d263feba69b0d3b47c852820bec98f00035695664ac8e092', 2: '7399b62a402f319ea185e91b2f0da5d3da1a29061538b72788e31fafa4982965', 3: 'bb77701b6cc7e086669d3d4068289727d37cfee7b6b3e48ccab4bd926d494211', 4: '70a7badd10236bd39c7152b67fc2a35f9f9baa4adc712062fd54060e08547ddc'}
 
 def sources(i):
-    path = next((ROOT/'src').glob(('0'+str(i) if i<4 else 'notebook_optimise')+'*.ipynb'))
+    path = next((ROOT/'src').glob(f'0{i}_segment*'+('_v2' if i==4 else '')+'.ipynb'))
     nb = json.loads(path.read_text(encoding="utf-8"))
     code = {j:''.join(nb['cells'][j]['source']) for j in CELLS[i]}
     if hashlib.sha256(json.dumps(code, sort_keys=True).encode()).hexdigest()!=DIGEST[i]:
@@ -38,21 +44,25 @@ def sources(i):
 
 def preparation(i):
     code = sources(i)
-    env = dict(pd=pd,np=np,f=f,ast=ast,re=re,importlib=__import__('importlib'),
-               roc_auc_score=roc_auc_score, train_test_split=train_test_split,
+    env = dict(pd=pd,np=np,f=f,perimetre=perimetre,
+               verifier_perimetre=verifier_perimetre,dates_en_texte=dates_en_texte,importlib=__import__('importlib'),
+               roc_auc_score=roc_auc_score,
                display=lambda *x:None, SEED=12345, TARGET=pm.CIBLE)
     def cell(j):
         s=code[j]
-        if i==4 and j==48:
-            s=s[s.index("feature_matrices ="):s.index("Xtr =")]
-        if i==4 and j==50:
-            s=s.split("bin_rules =")[0]
         with contextlib.redirect_stdout(io.StringIO()):
             exec(compile(s,f"S{i} cellule {j}","exec"),env)
-    if i<=2:
+    if i!=3:
         env.update({k:v for k,v in vars(pm).items() if not k.startswith('_')})
-        df=pd.read_csv(ROOT/f'data/segment_{i}.csv')
-        env['train'],env['valid'],env['test'],env['test_epure']=pm.decouper(df)
+        if i==4:
+            env.update({k:v for k,v in vars(pp4).items() if not k.startswith('_')})
+            df=pp4.charger_segment4(SAS)
+            tirages=pp4.decouper_segment4(df)
+        else:
+            df=pd.read_csv(ROOT/f'data/segment_{i}.csv')
+            tirages=pm.decouper(df)
+        env['train'],env['valid'],env['test'],env['test_epure']=tirages
+        del tirages
         del df
         for j in CELLS[i]:
             print(i,j,flush=True)
@@ -66,40 +76,25 @@ def preparation(i):
         rules=env['regles']
         detail=env['synthese']
         valid=None
-    elif i==3:
+    else:
         env['train'],env['valid'],env['test']=f.decouper(f.charger_segment(SAS))
         for j in CELLS[i]:
             cell(j)
-            if j==34: raw=env['X_train'].copy()
-            if j==106:
-                x,xv=[env[n].drop(columns='naf_division') for n in ('X_train','X_valid')]
+            if j==31: raw=env['X_train'].copy()
+            if j==107:
+                x,xv=[env[n] for n in ('X_train','X_valid')]
         rules=env['regles']
         yraw=y=env['y_train']
         cl,cv=[pd.DataFrame({v:f.appliquer_classes(d[v],rules[v]) for v in x}) for d in (x,xv)]
         valid=(cv,env['y_valid'])
         scope=list(env['retenues_9'])
         detail=env['synthese']
-    else:
-        df=pd.read_sas(SAS,encoding='latin-1')
-        env['df_pp']=env['df']=df[df.type_PM_PP.str.strip().eq("PP") & df.has_engagement.eq(1)].copy()
-        del df
-        for j in CELLS[i]:
-            cell(j)
-        raw=env['X_train']
-        x=env['X_train_f']
-        yraw=y=env['y_train_f']
-        rules={v:env['ajuster_classes'](x[v]) for v in x}
-        vs=[v for v in rules if rules[v]['statut']=='évaluable']
-        cl,cv=[pd.DataFrame({v:env['appliquer_classes'](d[v],rules[v]) for v in vs})
-               for d in env['feature_matrices'].values()]
-        valid=(cv,env['feature_targets']['validation'])
-        detail=env['feature_audit']
-        scope=[]
+    assert set(scope)==set(x)==set(cl), 'Une variable a disparu avant la régression'
     assert raw.index.equals(yraw.index) and x.index.equals(y.index) and cl.index.equals(y.index)
     assert not cl.isna().any().any() and set(MODELES[i])<=set(cl)
     if valid:
         assert valid[0].index.equals(valid[1].index) and not valid[0].isna().any().any()
-    assert [None,(96287,1124),(67276,2768),(23373,222),(17332,612)][i]==(len(y),y.sum())
+    assert [None,(96287,1124),(67276,2768),(23373,222),(23110,815)][i]==(len(y),y.sum())
     print('S',i,raw.shape,yraw.sum(),x.shape,cl.shape,len(scope),'constants',cl.nunique().eq(1).sum())
     # Fichiers de calcul locaux, exclus de l'archive du rapport.
     pd.to_pickle(dict(raw=raw,yraw=yraw,x=x,y=y,cl=cl,valid=valid,scope=scope,rules=rules,detail=detail),

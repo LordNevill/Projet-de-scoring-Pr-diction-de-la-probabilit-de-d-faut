@@ -219,7 +219,7 @@ def decouper_variable(x, y, n_fin=100, part_min=0.05, ecart_min=0.30, z=0.0, moi
 
     present = x.notna()
     xp, yp = x[present], y[present]
-    regle["sens"] = 1 if xp.corr(yp, method="spearman") >= 0 else -1   # risque croissant avec sens * x
+    regle["sens"] = 1 if xp.nunique() < 2 or yp.nunique() < 2 or xp.corr(yp, method="spearman") >= 0 else -1   # risque croissant avec sens * x
     xs = regle["sens"] * xp
 
     # 1. découpage fin
@@ -349,7 +349,7 @@ def discretiser(d, variables):
     y, mois = d[CIBLE], d[DATE]
     regles, tables, lignes = {}, {}, []
     for v in variables:
-        if d[v].nunique() < 2:   # variable constante : rien à découper
+        if d[v].isna().all() or d[v].nunique(dropna=False) == 1:
             continue
         regles[v] = decouper_variable(d[v], y, mois=mois)
         classe = appliquer(d[v], regles[v])
@@ -428,10 +428,25 @@ def stepwise_iv(d, regles_init, ordre, gain_min=0.005, fusions_max=3):
     classes = classer(d, {v: regles[v] for v in ordre})
     retenues, journal, gini_prec = [], [], 0.0
     for v in ordre:
-        regles_avant, classes_avant, fusionnees = dict(regles), classes.copy(), []
+        regles_avant, fusionnees = dict(regles), []
+        sauvegarde = {}
+        motif = None
         for fusions in range(fusions_max + 1):
             X = indicatrices(classes, retenues + [v])
-            m = sm.Logit(y, X).fit(disp=0)
+            if classes[v].nunique() == 1:
+                motif = "classe unique"
+                break
+            if np.linalg.matrix_rank(X.to_numpy()) < X.shape[1]:
+                motif = "indicatrices linéairement dépendantes"
+                break
+            try:
+                m = sm.Logit(y, X).fit(disp=0)
+            except np.linalg.LinAlgError:
+                motif = "matrice singulière"
+                break
+            if not m.mle_retvals["converged"] or not np.isfinite(m.llf):
+                motif = "non-convergence"
+                break
             echecs = [w for w in retenues + [v] if not all(tests_variable(m, w).values())]
             a_fusionner = [w for w in echecs if classes[w].nunique() > 2]
             if not a_fusionner or fusions == fusions_max:
@@ -439,8 +454,19 @@ def stepwise_iv(d, regles_init, ordre, gain_min=0.005, fusions_max=3):
             w = a_fusionner[-1]
             b = np.concatenate([[0.0], coefficients(m, w).values])   # classe 1 : coefficient nul
             regles[w] = fusionner(regles[w], int(np.argmin(np.diff(b))) + 2)
+            if w not in sauvegarde:
+                sauvegarde[w] = classes[w].copy()
             classes[w] = appliquer(d[w], regles[w])
             fusionnees.append(w)
+
+        if motif:
+            journal.append({"variable": v, "nb_classes": classes[v].nunique(), "fusions": fusions,
+                            "variables_fusionnees": ", ".join(fusionnees), "echecs_tests": motif,
+                            "tests_ok": False, "retenue": False, "gain_gini": np.nan})
+            regles = regles_avant
+            for w, colonne in sauvegarde.items():
+                classes[w] = colonne
+            continue
 
         # test du rapport de vraisemblance contre le modèle sans v (classes éventuellement fusionnées)
         m0 = sm.Logit(y, indicatrices(classes, retenues) if retenues else np.ones(len(y))).fit(disp=0)
@@ -457,7 +483,9 @@ def stepwise_iv(d, regles_init, ordre, gain_min=0.005, fusions_max=3):
             retenues.append(v)
             gini_prec = gini
         else:
-            regles, classes = regles_avant, classes_avant
+            regles = regles_avant
+            for w, colonne in sauvegarde.items():
+                classes[w] = colonne
     return retenues, pd.DataFrame(journal), regles
 
 
@@ -557,11 +585,50 @@ def encoder_woe(classes, tables):
     return pd.DataFrame({v: classes[v].map(tables[v]["woe"]) for v in tables})
 
 
+def tables_woe_estimables(classes, tables, ordre):
+    """Sélection de rang dans la logistique WoE, dans l'ordre des essais.
+
+    Le premier coefficient d'un groupe de copies est identifiable. Les autres
+    et les poids constants sont laissés dans les tables descriptives.
+    """
+    W = encoder_woe(classes, {v: tables[v] for v in ordre})
+    W = W - W.mean()
+    normes = np.linalg.norm(W, axis=0)
+    W = W.loc[:, normes > 1e-10]
+    W = W / normes[normes > 1e-10]
+    gram = (W.T @ W).to_numpy()
+    indices = []
+    for j in range(len(gram)):
+        essai = indices + [j]
+        if np.linalg.eigvalsh(gram[np.ix_(essai, essai)])[0] > 1e-10:
+            indices.append(j)
+    return {W.columns[j]: tables[W.columns[j]] for j in indices}
+
+
+def ajuster_logistique_woe(y, W):
+    """Estimer les probabilités du challenger à nombreuses colonnes corrélées."""
+    # Seules les prédictions et les valeurs des coefficients sont utilisées.
+    modele = sm.Logit(y, W).fit(method="lbfgs", maxiter=500, disp=0, skip_hessian=True)
+    if not modele.mle_retvals["converged"] or not np.isfinite(modele.llf):
+        raise RuntimeError("Échec de convergence de la logistique WoE")
+    return modele
+
+
 def matrice_brute(d, quanti, quali, reference):
     """Variables brutes pour le gradient boosting : les qualitatives deviennent des catégories."""
     X = d[quanti + quali].copy()
     for v in quali:
-        X[v] = pd.Categorical(X[v], categories=reference[v].dropna().unique())
+        # HistGradientBoosting accepte au plus 255 modalités. Conserver la
+        # variable et regrouper les modalités rares selon le seul train.
+        niveaux = reference[v].dropna().unique()
+        if len(niveaux) > 255:
+            niveaux = reference[v].value_counts().head(254).index.tolist()
+            autre = "__AUTRES__"
+            while autre in niveaux:
+                autre += "_"
+            X[v] = X[v].where(X[v].isna() | X[v].isin(niveaux), autre)
+            niveaux.append(autre)
+        X[v] = pd.Categorical(X[v], categories=niveaux)
     return X
 
 

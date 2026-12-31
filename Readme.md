@@ -2,7 +2,28 @@
 
 Ce dépôt est dédié au projet de scoring réalisé dans le cadre du cours de Scoring (ENSAI, 3e année GR et Finance). L'objectif du projet est de prédire la probabilité de défaut.
 
+## Préparation des quatre segments
+
+Les notebooks 01, 02, 03 et 04 v2 utilisent la règle commune de [perimetre.py](src/perimetre.py). Seules les variables entièrement manquantes, constantes ou strictement identiques à une colonne précédente sur le train sont retirées. Une valeur unique accompagnée de valeurs manquantes peut distinguer deux profils et reste disponible. Les identifiants, la période, la cible et les étiquettes de segmentation restent des métadonnées.
+
+Les fenêtres d’historique et les colonnes sources restent disponibles avec leurs agrégats. Le registre identifie la colonne conservée pour chaque copie exacte, y compris les positions des valeurs manquantes. Les fortes corrélations, les faibles IV et les mesures de stabilité servent au diagnostic. La liste des colonnes est contrôlée après discrétisation, y compris si une variable ne donne qu’une classe. À l’entrée du modèle, les dates brutes sont représentées par leurs durées et les champs d’audit des personnes physiques restent réservés aux contrôles. La procédure d’estimation documente les rejets dans son journal.
+
+Le [classeur de contrôle actualisé](rapport/chapitre3/diagnostics_avant_modelisation_v2.xlsx) présente les résultats avant modélisation. Le tableau ci-dessous recense les retraits sur le train après construction des indicateurs, hors métadonnées et avant les règles d’admissibilité du modèle.
+
+| Segment | Constantes | Entièrement manquantes | Copies exactes | Variables préparées | Dont une seule classe après découpage |
+|---|---:|---:|---:|---:|---:|
+| 1 | 90 | 18 | 0 | 66 | 25 |
+| 2 | 48 | 16 | 0 | 115 | 36 |
+| 3 | 60 | 5 | 1 | 116 | 12 |
+| 4 v2 | 14 | 2 | 1 | 178 | 42 |
+
+Dans S3 et S4 v2, `CRTAT_IND_0205` est une copie de `CRTAD_IND_0205`. S3 recalcule aussi les quatre indicateurs examinés dans le notebook. `part_ca_chez_lcl` est entièrement vide sur le train. Les variables qui ne donnent qu’une classe restent dans les tableaux descriptifs. Leur effet ne peut pas être estimé dans la logistique sur indicatrices.
+
+La référence du segment 4 est [le notebook 04 v2](src/04_segment_4_pp_avec_engagement_v2.ipynb), y compris pour le calcul du chapitre 3. Les anciennes versions restent disponibles pour l’historique.
+
 ## Rapport intégré et chapitre 3
+
+Les PDF, le classeur initial et les tests LR du chapitre 1 décrivent les modèles de référence antérieurs à cet élargissement. Les [coefficients PM archivés](rapport/chapitre3/coefficients_pm_reference.json) proviennent des sorties des notebooks 01 et 02 de la révision `76ee30f`. Si les scores sont réestimés, vérifier les facteurs et les dimensions des nouvelles régressions avant d’actualiser les tests LR et le texte du rapport.
 
 Le [rapport complet](rapport/chapitre3/Projet_scoring.pdf) et les [sources LaTeX à compiler](rapport/chapitre3/Projet_scoring_chapitre_3.zip) intègrent les chapitres 1 et 3, les annexes A et B et les autres contributions de Projet_scoring_1. Compiler `main.tex` avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX. Les passages encore à rédiger dans les autres chapitres restent visibles.
 
@@ -22,9 +43,9 @@ python src/figures_chapitre3.py
 python -m unittest discover -s src
 ```
 
-Le premier script réutilise les cellules de préparation des notebooks 01, 02, 03 et `notebook_optimise.ipynb` pour S4. Les empreintes vérifient que les cellules correspondent à la version étudiée. En cas de changement, réexaminer les index et les transformations avant de renouveler ces empreintes. S3 et S4 sont filtrés directement dans le fichier de développement SAS. Les données individuelles intermédiaires dans `data/controle/chapitre3/` restent locales et ne font pas partie des livrables.
+Le premier script réutilise les cellules de préparation des notebooks 01, 02, 03 et 04 v2 pour S4. Les empreintes vérifient que les cellules correspondent à la version étudiée. En cas de changement, réexaminer les index et les transformations avant de renouveler ces empreintes. S3 et S4 sont filtrés directement dans le fichier de développement SAS. Les données individuelles intermédiaires dans `data/controle/chapitre3/` restent locales et ne font pas partie des livrables.
 
-L’analyse brute utilise le premier mois du tirage d’apprentissage dans chaque segment. La discrétisation reprend le périmètre des modèles, avec apprentissage et validation réunis pour les PM, apprentissage seul pour les PP. Les quatre AFDM portent sur les variables discrétisées complètes non constantes. Le calcul de sensibilité utilise les présélections complétées par les variables des scores finaux.
+L’analyse brute utilise le premier mois du tirage d’apprentissage dans chaque segment. La discrétisation reprend le périmètre des modèles, avec apprentissage et validation réunis pour S1, S2 et S4 v2, apprentissage seul pour S3. Les quatre AFDM portent sur les variables discrétisées complètes non constantes. Le calcul de sensibilité utilise les seules variables des régressions identifiées dans le script de préparation.
 
 Les scripts produisent les agrégats, le classeur, les huit figures et les lignes de tableaux `v3_*.tex` et `b_*.tex`. Les sources livrées incorporent ces lignes directement pour faciliter le copier-coller. Lors d’une réestimation, actualiser les tableaux, les chiffres commentés et les figures avant de recompiler.
 
@@ -52,7 +73,7 @@ Exécuter [00_import_segmentation_v2.ipynb](src/00_import_segmentation_v2.ipynb)
 python -m pip install -r requirements-segmentation.txt
 ```
 
-[afdm.py](src/afdm.py) contient les profils, l’AFDM, K-means, les comparaisons de fusions et la projection UMAP sur 20 000 clients. [segmentation.py](src/segmentation.py) regroupe les contrôles d'effectifs et les tests du rapport de vraisemblance. Les facteurs et nombres de coefficients sont ceux des notebooks 01, 02, 03 et `notebook_optimise.ipynb` pour S4. En cas de nouvelle sélection, actualiser `COLONNES_LOGIT` à partir des coefficients effectivement estimés dans chaque régression finale, hors constante. Le notebook sans suffixe est une archive de la première analyse.
+[afdm.py](src/afdm.py) contient les profils, l’AFDM, K-means, les comparaisons de fusions et la projection UMAP sur 20 000 clients. [segmentation.py](src/segmentation.py) regroupe les contrôles d'effectifs et les tests du rapport de vraisemblance. Les facteurs et nombres de coefficients sont ceux des notebooks 01, 02, 03 et 04 v2 pour S4. En cas de nouvelle sélection, actualiser `COLONNES_LOGIT` à partir des coefficients effectivement estimés dans chaque régression finale, hors constante. Le notebook sans suffixe est une archive de la première analyse.
 
 ## Étapes du projet
 

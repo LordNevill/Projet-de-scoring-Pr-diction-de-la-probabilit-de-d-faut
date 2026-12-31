@@ -1,0 +1,207 @@
+[
+  {
+    "segment": 1,
+    "indicatrice": "const",
+    "coefficient": -9.1283
+  },
+  {
+    "segment": 1,
+    "indicatrice": "solde_DAV_moyen_c2",
+    "coefficient": 0.7665
+  },
+  {
+    "segment": 1,
+    "indicatrice": "solde_DAV_moyen_c3",
+    "coefficient": 0.9616
+  },
+  {
+    "segment": 1,
+    "indicatrice": "solde_DAV_moyen_c4",
+    "coefficient": 1.3631
+  },
+  {
+    "segment": 1,
+    "indicatrice": "solde_DAV_moyen_c5",
+    "coefficient": 1.621
+  },
+  {
+    "segment": 1,
+    "indicatrice": "solde_DAV_moyen_c6",
+    "coefficient": 2.4298
+  },
+  {
+    "segment": 1,
+    "indicatrice": "anciennete_jour_sain_M0_c2",
+    "coefficient": 0.2624
+  },
+  {
+    "segment": 1,
+    "indicatrice": "anciennete_jour_sain_M0_c3",
+    "coefficient": 0.6005
+  },
+  {
+    "segment": 1,
+    "indicatrice": "anciennete_jour_sain_M0_c4",
+    "coefficient": 0.6263
+  },
+  {
+    "segment": 1,
+    "indicatrice": "poids_debits_c2",
+    "coefficient": 0.7711
+  },
+  {
+    "segment": 1,
+    "indicatrice": "CODETAJUR_c2",
+    "coefficient": 1.0011
+  },
+  {
+    "segment": 1,
+    "indicatrice": "CODETAJUR_c3",
+    "coefficient": 1.4835
+  },
+  {
+    "segment": 1,
+    "indicatrice": "CODETAJUR_c4",
+    "coefficient": 1.7223
+  },
+  {
+    "segment": 1,
+    "indicatrice": "CODETAJUR_c5",
+    "coefficient": 1.8961
+  },
+  {
+    "segment": 1,
+    "indicatrice": "tresorerie_en_mois_ca_c2",
+    "coefficient": 0.5328
+  },
+  {
+    "segment": 1,
+    "indicatrice": "naf_division_c2",
+    "coefficient": 0.3261
+  },
+  {
+    "segment": 1,
+    "indicatrice": "naf_division_c3",
+    "coefficient": 0.3947
+  },
+  {
+    "segment": 1,
+    "indicatrice": "naf_division_c4",
+    "coefficient": 0.4755
+  },
+  {
+    "segment": 1,
+    "indicatrice": "naf_division_c5",
+    "coefficient": 0.81
+  },
+  {
+    "segment": 1,
+    "indicatrice": "naf_division_c6",
+    "coefficient": 1.02
+  },
+  {
+    "segment": 1,
+    "indicatrice": "retard_max_48m_c2",
+    "coefficient": 0.5035
+  },
+  {
+    "segment": 1,
+    "indicatrice": "mois_depuis_DATE_DERNIER_DFO_c2",
+    "coefficient": 0.9224
+  },
+  {
+    "segment": 2,
+    "indicatrice": "const",
+    "coefficient": -8.4275
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c2",
+    "coefficient": 0.8755
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c3",
+    "coefficient": 1.2965
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c4",
+    "coefficient": 2.1272
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c5",
+    "coefficient": 2.5305
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c6",
+    "coefficient": 2.9639
+  },
+  {
+    "segment": 2,
+    "indicatrice": "solde_DAV_moyen_c7",
+    "coefficient": 3.4712
+  },
+  {
+    "segment": 2,
+    "indicatrice": "decouvert_en_mois_ca_c2",
+    "coefficient": 0.9504
+  },
+  {
+    "segment": 2,
+    "indicatrice": "part_court_terme_c2",
+    "coefficient": 1.1701
+  },
+  {
+    "segment": 2,
+    "indicatrice": "part_court_terme_c3",
+    "coefficient": 1.4906
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CRTOC_AG_NBJDEB_IND_0015_c2",
+    "coefficient": 0.2708
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CRTOC_AG_NBJDEB_IND_0015_c3",
+    "coefficient": 0.4744
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CRTOC_AG_NBJDEB_IND_0015_c4",
+    "coefficient": 0.5082
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CRTOC_AG_NBJDEB_IND_0015_c5",
+    "coefficient": 0.8488
+  },
+  {
+    "segment": 2,
+    "indicatrice": "retard_max_12m_c2",
+    "coefficient": 0.3101
+  },
+  {
+    "segment": 2,
+    "indicatrice": "retard_max_12m_c3",
+    "coefficient": 1.0533
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CODETAJUR_c2",
+    "coefficient": 0.9376
+  },
+  {
+    "segment": 2,
+    "indicatrice": "CODETAJUR_c3",
+    "coefficient": 1.2653
+  },
+  {
+    "segment": 2,
+    "indicatrice": "mois_depuis_DATE_DERNIER_DFO_c2",
+    "coefficient": 0.7037
+  }
+]

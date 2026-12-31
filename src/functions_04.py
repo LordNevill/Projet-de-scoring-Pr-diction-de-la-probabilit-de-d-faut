@@ -19,6 +19,7 @@ from sklearn.model_selection import train_test_split
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 from statsmodels.stats.proportion import proportion_confint
 
+from perimetre import perimetre
 from functions_03 import COULEURS, COULEURS_ECHANTILLONS
 from functions_pm import (CIBLE, DATE, FENETRES_48M, GRAINE, HISTORIQUE_DEFAUT, ID, _codes,
                           appliquer, calculer_score, classer, creer_variables, decouper_variable, fusionner,
@@ -183,24 +184,9 @@ def date_dominante(d, colonne):
     return pd.DataFrame(lignes).T
 
 
-def registre_initial(train, seuil_constante=0.999):
-    """Variables écartées avant toute analyse, avec leur motif : {variable: motif}."""
-    registre = {v: "identifiant / cible / segmentation" for v in
-                [ID, DATE, CIBLE, "type_PM_PP", "has_engagement", "code_marche_v2"]}
-    registre.update(PROTEGEES)
-    registre["AGE_PM_EN_MOIS"] = "âge de la personne morale : sans objet pour une personne physique"
-    registre.update({v: "date brute remplacée par mois_depuis_" + v for v in DATES})
-    registre["CODNAF2"] = "remplacé par naf_division"
-    registre["anciennete_jour_sain_M0"] = "même information que mois_depuis_DATE_SAIN, préférée (issue de la date)"
-    registre = {v: m for v, m in registre.items() if v in train}
-
-    for v in train.columns:
-        part = train[v].value_counts(normalize=True, dropna=False).iloc[0]
-        if v not in registre and part >= seuil_constante:
-            registre[v] = "constante" if part == 1 else "quasi constante (une valeur > 99,9 %)"
-    for v in ARR_48M + [f.replace("NBJ_ARR_SS_max", "Dfo_max") for f in ARR_48M]:
-        registre.setdefault(v, "fenêtre d'historique résumée par les variables agrégées (3.2)")
-    return registre
+def registre_initial(train):
+    """Les règles d'admissibilité PP s'appliquent seulement à l'estimation."""
+    return perimetre(train)[1]
 
 
 def redondances(d, variables, prioritaires=(), seuil=0.95):
@@ -228,7 +214,7 @@ def forme_en_u(d, variables, ecart_min=0.30, part_min=0.01):
 
     Pour un écart d'arriérés, < 0 signale un arriéré ancien, 0 l'absence d'arriéré et > 0 un arriéré
     récent. Un découpage monotone mêlerait un des deux arriérés à l'absence d'arriéré : la variable
-    est rejetée si les deux signes sont plus risqués que zéro d'au moins `ecart_min` (cours 4.4).
+    est signalée si les deux signes sont plus risqués que zéro d'au moins `ecart_min` (cours 4.4).
     """
     y, lignes = d[CIBLE], {}
     for v in variables:

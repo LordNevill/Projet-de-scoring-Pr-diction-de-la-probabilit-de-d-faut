@@ -41,9 +41,7 @@ def rowname(i):
     return ['S1 · PM sans engagement','S2 · PM avec engagement','S3 · PP sans engagement','S4 · PP avec engagement'][i-1]
 
 def classes(i,v,s):
-    if i<3:return 'C'+str(s)
-    if i==3:return 'C'+str(s).split(':')[0]
-    return s.replace('__MANQUANT__','NR').replace('__AUTRES__','Autres')
+    return 'C'+str(s).split(':')[0]
 def solde():
     fig,ax=plt.subplots(1,2,figsize=(10,3.65),gridspec_kw={'width_ratios':[1.25,1]},layout='constrained')
     for i,d in D.items():
@@ -107,10 +105,10 @@ def annexe():
         tab=[]
         for r in s.itertuples():
             nom=r.variable.replace('_',r'\_')
-            flag='M' if r.modele else 'P' if r.preselection else 'A' if r.k>1 else '--'
+            flag='M' if r.modele else 'A' if r.k>1 else '--'
             tab.append([r'\texttt{'+nom+'}',flag,r.k,tex(r.absents,1),tex(r.maxpart,1),
                         int(r.mind),tex(r.minr),tex(r.maxr),tex(r.IV,3),
-                        tex(r.IVv,3) if i>=3 else '--'])
+                        tex(r.IVv,3) if i==3 else '--'])
         rows('annexes/b_stats'+str(i)+'.tex',tab)
         tab=[]
         for v in MODELES[i]:
@@ -119,7 +117,7 @@ def annexe():
                 nom=r'\texttt{'+v.replace('_',r'\_')+'}' if j==0 else ''
                 if not j and tab: nom=r'\addlinespace[3pt] '+nom
                 tab.append([nom,classes(i,v,r.classe),tex(r.n,0),tex(r.part,1),tex(r.d,0),tex(r.taux),tex(r.bas)+'--'+tex(r.haut),tex(r.woe),
-                            tex(r.taux_v) if i>=3 else '--'])
+                            tex(r.taux_v) if i==3 else '--'])
         rows('annexes/b_modalites'+str(i)+'.tex',tab)
 
 def comparaison():
@@ -138,11 +136,12 @@ def comparaison():
     save(fig,'brut')
 def graphique_pp():
     fig,axs=plt.subplots(1,2,figsize=(10,3.6),layout='constrained')
-    for v,a,lab in zip(['marge_liquidite_nette','acceleration_arr_3_6m'],axs,['Marge de liquidité nette','Variation des jours d’arriéré']):
+    for v,a,lab in zip(['solde_crediteur','engagement_DAV'],axs,['Solde créditeur','Encours à vue']):
         z=sub(D[4],v)
         j=np.arange(len(z))
-        a.bar(j-.17,z.taux,width=.34,color=colors[3],label='Apprentissage')
-        a.bar(j+.17,z.taux_v,width=.34,color='#54b6b1',label='Validation')
+        a.bar(j,z.taux,width=.63,color=colors[3],label='S4 v2 · apprentissage et validation')
+        a.errorbar(j,z.taux,yerr=[z.taux-z.bas,z.haut-z.taux],fmt='none',color=ink,capsize=3)
+        a.set_ylim(0,z.haut.max()*1.25)
         a.set_xticks(j,[classes(4,v,c) for c in z.classe])
         a.set_xlabel(lab)
         a.grid(axis='y',color='#e4ebf0')
@@ -154,28 +153,22 @@ def plans():
     defs=[('CRTOC_SLD_MOY','S1 · Cumul des soldes moyens'),
           ('engagement_DAV','S2 · Encours à vue'),
           ('SOLDE_RATIO_T_vs_HIST','S3 · Solde rapporté à son historique'),
-          ('solde_faible_et_baisse','S4 · Solde faible et en baisse')]
+          ('solde_crediteur','S4 · Solde créditeur')]
     for pair,name in [(0,'pm'),(2,'pp')]:
         fig,axs=plt.subplots(1,2,figsize=(10,3.8),layout='constrained')
         for i,a in enumerate(axs,pair+1):
             v,title=defs[i-1]
             m=D[i]['modalites']
             z=m[m.variable.eq(v)]
-            xlim=(-1.5,2.1) if i<3 else (-1.1,2.65)
-            a.set_xlim(*xlim)
-            a.set_ylim(-1.6,2.08)
+            assert len(z)>1, v
+            a.set_xlim(min(-.3,z.F1.min()-.35),max(.3,z.F1.max()+.5))
+            a.set_ylim(min(-.3,z.F2.min()-.35),max(.3,z.F2.max()+.65))
             a.axhline(0,color='#bdcbd5',lw=1)
             a.axvline(0,color='#bdcbd5',lw=1)
             a.scatter(z.F1,z.F2,s=35+6*z.part,color=colors[i-1],edgecolor='white',alpha=.83,zorder=3)
             for k,q in enumerate(z.itertuples()):
                 label=classes(i,v,q.classe)
                 off=(9,7)
-                if i==3:
-                    label=['> 0,5',']0,008 ; 0,5]','NR','≤ 0,008'][k]
-                    off=[(-17,-18),(10,6),(9,6),(9,6)][k]
-                if i==4:
-                    label=['Non','Oui','NR'][k]
-                    off=[(-19,13),(10,5),(9,5)][k]
                 a.annotate(label,(q.F1,q.F2),xytext=off,textcoords='offset points',fontsize=9)
             a.set_ylabel('F2')
             a.set_xlabel('F1')
@@ -213,7 +206,7 @@ def tableaux():
         spect.append(['S'+str(i),len(cc),int(cc.k.sum()),tex(q.inertie.iloc[0]),tex(q.inertie.iloc[1]),tex(q.cumul.iloc[1]),1+q.cumul.ge(50).idxmax(),1+q.cumul.ge(80).idxmax()])
         z=d['liaisons'].iloc[0]
         liens.append(['S'+str(i),r'\texttt{'+z.x.replace('_',r'\_')+'}',r'\texttt{'+z.y.replace('_',r'\_')+'}',tex(z.V,3)])
-        vol.append(['S'+str(i),tex(s.n.iloc[0],0),[0,47,47,40,105][i],len(s),len(cc),s.preselection.sum(),s.modele.sum()])
+        vol.append(['S'+str(i),tex(s.n.iloc[0],0),len(s),len(s),len(cc),len(s),s.modele.sum()])
     for name,l in [('brut',brut),('spectre',spect),('vol',vol),('liens',liens)]:rows('chapitres/v3_'+name+'.tex',l)
 if __name__=='__main__':
     annexe()
