@@ -554,102 +554,15 @@ def extremes(X):
 VOLUME_MIN = 0.02  # part minimale de clients par classe
 DEFAUTS_MIN = 10   # défauts minimaux par classe : erreur relative du taux ~ 1/racine(10) ~ 30 %
 ECART_MIN = 0.30   # écart relatif minimal de taux de défaut entre deux classes voisines
-N_FIN = 20         # nombre de classes du découpage fin (quantiles)
 
-
-def arrondir(v):
-    """Arrondit une borne à 2 chiffres significatifs (bornes lisibles dans la grille)."""
-    return 0.0 if v == 0 else float(f"{v:.2g}")
-
-
-def _fusionner(groupes, n_total, sens):
-    """Fusionne des classes voisines tant qu'une règle du cours n'est pas respectée.
-
-    `groupes` : liste ordonnée de dicts {n, d, ...} (effectif, défauts). Règles, dans l'ordre :
-    1. volume >= VOLUME_MIN et défauts >= DEFAUTS_MIN (sinon fusion avec la voisine de taux le plus proche) ;
-    2. monotonie dans le sens `sens` (+1 : le risque croît) ;
-    3. écart relatif >= ECART_MIN entre voisines (taux haut / taux bas - 1).
-    """
-    def fusion(i):  # fusionne i et i+1
-        a, b = groupes[i], groupes[i + 1]
-        groupes[i:i + 2] = [{"n": a["n"] + b["n"], "d": a["d"] + b["d"], "membres": a["membres"] + b["membres"]}]
-
-    while len(groupes) > 1:
-        taux = [g["d"] / g["n"] for g in groupes]
-        petits = [i for i, g in enumerate(groupes) if g["n"] / n_total < VOLUME_MIN or g["d"] < DEFAUTS_MIN]
-        if petits:
-            i = min(petits, key=lambda k: groupes[k]["n"])
-            voisins = [j for j in (i - 1, i + 1) if 0 <= j < len(groupes)]
-            j = min(voisins, key=lambda k: abs(taux[k] - taux[i]))
-            fusion(min(i, j))
-            continue
-        ecarts = [sens * (taux[i + 1] - taux[i]) for i in range(len(groupes) - 1)]
-        non_monotones = [i for i, e in enumerate(ecarts) if e <= 0]
-        if non_monotones:
-            fusion(min(non_monotones, key=lambda k: abs(ecarts[k])))
-            continue
-        relatifs = [max(taux[i], taux[i + 1]) / min(taux[i], taux[i + 1]) - 1 for i in range(len(groupes) - 1)]
-        proches = [i for i, r in enumerate(relatifs) if r < ECART_MIN]
-        if proches:
-            fusion(min(proches, key=lambda k: relatifs[k]))
-            continue
-        break
-    return groupes
-
-
-def apprendre_classes(x, y):
-    """Apprend sur le train les classes d'une variable (découpage fin puis fusions).
-
-    Numérique : N_FIN quantiles aux bornes arrondies, intervalles ]a ; b], sens du risque
-    donné par le signe du rho de Spearman avec la cible ; les manquants forment une classe
-    à part si elle respecte volume et défauts, sinon ils rejoignent la classe de taux le plus proche.
-    Qualitative : modalités (manquant = modalité) triées par taux de défaut, puis fusions.
-    Renvoie une règle (dict) à appliquer telle quelle à tous les échantillons.
-    """
-    n_total = len(x)
-    if not pd.api.types.is_numeric_dtype(x):
-        x = x.astype(object).fillna("manquant")
-        stats = y.groupby(x).agg(["size", "sum"]).assign(taux=lambda t: t["sum"] / t["size"]).sort_values("taux")
-        groupes = [{"n": r["size"], "d": r["sum"], "membres": [m]} for m, r in stats.iterrows()]
-        groupes = _fusionner(groupes, n_total, sens=1)
-        modalites = {m: k for k, g in enumerate(groupes) for m in g["membres"]}
-        noms = [", ".join(map(str, g["membres"])) if len(g["membres"]) <= 4
-                else f"{len(g['membres'])} modalités" for g in groupes]
-        defaut = max(range(len(groupes)), key=lambda k: groupes[k]["n"])  # modalité inconnue -> plus grosse classe
-        regle = {"type": "quali", "modalites": modalites, "defaut": defaut, "traitement_manquants": "modalité"}
-        return _ordonner(regle, groupes, noms)
-
-    renseigne = x.notna()
-    xr, yr = x[renseigne], y[renseigne]
-    coupures = np.unique([arrondir(q) for q in xr.quantile(np.linspace(0, 1, N_FIN + 1)[1:-1])])
-    fin = np.searchsorted(coupures, xr, side="left")
-    n = np.bincount(fin, minlength=len(coupures) + 1)
-    d = np.bincount(fin, weights=yr, minlength=len(coupures) + 1)
-    groupes = [{"n": n[k], "d": d[k], "membres": [k]} for k in range(len(n)) if n[k] > 0]
-    rho = pd.Series(xr.to_numpy()).corr(pd.Series(yr.to_numpy()), method="spearman") if xr.nunique() > 1 else 0
-    sens = -1 if rho < 0 else 1
-    groupes = _fusionner(groupes, n_total, sens)
-    # borne haute de chaque classe = coupure fine de son dernier membre (la dernière va jusqu'à +inf)
-    hautes = [coupures[g["membres"][-1]] for g in groupes[:-1]]
-    bornes = [-np.inf] + hautes + [np.inf]
-    noms = [f"]{bornes[k]:g} ; {bornes[k + 1]:g}]" for k in range(len(groupes))]
-
-    n_m, d_m = int((~renseigne).sum()), y[~renseigne].sum()
-    traitement = "aucun en train"
-    if n_m > 0 and (n_m / n_total >= VOLUME_MIN and d_m >= DEFAUTS_MIN):
-        groupes.append({"n": n_m, "d": d_m, "membres": ["manquant"]})
-        noms.append("manquant")
-        manquant, traitement = len(groupes) - 1, "classe à part"
-    elif n_m > 0:
-        taux_m = d_m / n_m
-        manquant = min(range(len(groupes)), key=lambda k: abs(groupes[k]["d"] / groupes[k]["n"] - taux_m))
-        groupes[manquant] = {**groupes[manquant], "n": groupes[manquant]["n"] + n_m, "d": groupes[manquant]["d"] + d_m}
-        noms[manquant] += " + manquant"
-        traitement = "fusionnés"
-    else:  # aucun manquant en train : un manquant futur ira dans la classe la plus risquée (prudence)
-        manquant = max(range(len(groupes)), key=lambda k: groupes[k]["d"] / groupes[k]["n"])
-    regle = {"type": "num", "hautes": hautes, "manquant": manquant, "sens": sens, "traitement_manquants": traitement}
-    return _ordonner(regle, groupes, noms)
+def apprendre_classes(x, y, mois=None):
+    """Adaptation des numéros communs aux libellés de la grille S3."""
+    import discretisation
+    from functions_pm import libelles
+    r = discretisation.apprendre(x, y, mois)
+    return {"type": "commun", "commun": r,
+            "traitement_manquants": "seule" if r["manquant"] == "seule" else str(r["numero"][r["manquant"]]),
+            "libelles": {k: f"{k}: {v}" for k,v in libelles(r).items()}}
 
 
 def _ordonner(regle, groupes, noms):
@@ -662,6 +575,9 @@ def _ordonner(regle, groupes, noms):
 
 def appliquer_classes(x, regle):
     """Applique une règle apprise sur le train (aucun recalcul) : renvoie le libellé de classe."""
+    if regle["type"] == "commun":
+        from functions_pm import appliquer
+        return appliquer(x, regle["commun"]).map(regle["libelles"])
     if regle["type"] == "quali":
         k = x.astype(object).fillna("manquant").map(regle["modalites"]).fillna(regle["defaut"]).astype(int)
     else:
@@ -681,10 +597,10 @@ def table_woe(c, y):
     out.index.name = "classe"
     out = out.sort_index(key=lambda s: s.str.split(":").str[0].astype(int))
     out.attrs["IV"] = float(((defauts - sains) * np.log(defauts / sains)).sum())
-    return out.round(3)
+    return out
 
 
-def discretiser(X, y, X_valid, y_valid):
+def discretiser(X, y, X_valid, y_valid, mois=None):
     """Apprend les classes de chaque variable sur le train et résume le résultat.
 
     Synthèse par variable : nombre de classes, IV train et validation (mêmes bornes),
@@ -694,13 +610,13 @@ def discretiser(X, y, X_valid, y_valid):
     """
     regles, lignes = {}, []
     for v in X.columns:
-        regle = apprendre_classes(X[v], y)
+        regle = apprendre_classes(X[v], y, mois)
         regles[v] = regle
         tr = table_woe(appliquer_classes(X[v], regle), y)
         va_complet = table_woe(appliquer_classes(X_valid[v], regle), y_valid)
         va = va_complet.reindex(tr.index)
         taux_va = va["taux_%"].to_numpy()
-        inversions = int(np.sum(np.diff(taux_va[~np.isnan(taux_va)]) < 0))
+        inversions = int(np.sum(np.diff(taux_va[~np.isnan(taux_va)]) <= 0))
         lignes.append({"variable": v, "nb_classes": len(tr), "IV_train": tr.attrs["IV"], "IV_valid": va_complet.attrs["IV"],
                        "inversions_valid": inversions, "classe_min_valid_%": va["part_%"].min(),
                        "manquants": regle["traitement_manquants"]})

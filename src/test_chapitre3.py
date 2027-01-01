@@ -2,7 +2,7 @@
 import unittest
 import numpy as np
 import pandas as pd
-from analyses_chapitre3 import afdm, descriptif, distribution
+from analyses_chapitre3 import descriptif, distribution
 from preparer_chapitre3 import sources
 
 
@@ -15,7 +15,7 @@ class TestPreparation(unittest.TestCase):
         code = sources(4)
         self.assertIn("preparer_segment4(", code[13])
         self.assertIn("verifier_perimetre(", code[46])
-        self.assertIn("discretiser(app, variables)", code[40])
+        self.assertIn("discretiser(train, variables, validation=valid)", code[40])
 
     def test_parts_et_zeros(self):
         x=pd.Series([0.,0.,0.,1.,2.,3.,4.,5.,6.,np.nan])
@@ -30,17 +30,88 @@ class TestPreparation(unittest.TestCase):
         self.assertGreater(t.loc['Zéro','woe'],0)
         self.assertTrue((t.iv>=0).all())
 
-    def test_afdm_sans_cible(self):
-        c=pd.DataFrame({'a':[0,0,1,1,0,1,0,1],'b':list('abcccabc'),'c':list('wxwxyzyy')})
-        y=pd.Series([1,0]*4)
-        a,b=afdm(c,y),afdm(c,1-y)
-        self.assertAlmostEqual(a['spectre']['lambda'].sum(),6)
-        for k in ('spectre','contrib','modalites'):
-            pd.testing.assert_frame_equal(a[k],b[k])
-        self.assertAlmostEqual(a['contrib'].C1.sum(),100)
-        self.assertAlmostEqual(a['spectre'].inertie.sum(),100)
-        self.assertAlmostEqual(a['centres'].centre.iloc[0],b['centres'].centre.iloc[1])
+    def test_decoupage_commun_et_invariance_validation(self):
+        import functions_pm as pm
+        import functions_03 as f
+        m=pd.Series(np.repeat(np.arange(4),300))
+        x=pd.Series(np.tile(np.repeat([0.,1.,np.nan],100),4))
+        y=pd.Series((np.arange(len(m))%100 < np.tile(np.repeat([5,40,20],100),4)).astype(int))
+        d=pd.DataFrame({"x":x,pm.CIBLE:y,pm.DATE:m})
+        rules,tables,bilan=pm.discretiser(d,["x"],d.assign(**{pm.CIBLE:1-y}))
+        pp,detail=f.discretiser(d[["x"]],y,d[["x"]],y,mois=m)
+        self.assertEqual(rules["x"],pp["x"]["commun"])
+        self.assertEqual(rules["x"]["manquant"],"seule")
+        self.assertAlmostEqual(bilan.loc["x","IV"],detail.loc["x","IV_train"],places=3)
+        new=pd.Series([-1e20,0.,.1,1e20,np.nan])
+        expected=[1,1,3,3,2]
+        self.assertEqual(pm.appliquer(new,rules["x"]).tolist(),expected)
+        labels=f.appliquer_classes(new,pp["x"])
+        self.assertEqual(labels.str[0].astype(int).tolist(),expected)
+        self.assertEqual(f.appliquer_classes(new,f.fusionner_classes(pp['x'],2)).nunique(),2)
 
+    def test_codes_inedits_et_inversions(self):
+        from discretisation import apprendre
+        from functions_pm import appliquer
+        x=pd.Series(np.tile(np.repeat(["a","b"],100),4),dtype="category")
+        m=pd.Series(np.repeat(np.arange(4),200))
+        y=pd.Series((np.arange(800)%100<np.repeat([5,30,5,30,20,10,20,10],100)).astype(int))
+        self.assertEqual(appliquer(x,apprendre(x,y,m)).nunique(),1)
+        r=apprendre(x,y)
+        self.assertEqual(appliquer(x,r).nunique(),2)
+        self.assertEqual(appliquer(pd.Series(["c",None],dtype="category"),r).tolist(),[2,2])
+        with self.assertRaises(ValueError):
+            apprendre(x,y.iloc[::-1],m)
+
+    def test_dependances(self):
+        from analyses_chapitre3 import matrice_v,distance_correlation
+        x=pd.Series([1,1,2,2,3,3])
+        y=pd.Series([0,1,0,1,0,1])
+        v=matrice_v(pd.DataFrame(dict(x=x,z=4-x,y=y,k=1)))
+        self.assertAlmostEqual(v.loc['x','z'],1.)
+        self.assertAlmostEqual(v.loc['x','y'],0.)
+        self.assertTrue(v.k.isna().all())
+        self.assertAlmostEqual(distance_correlation(x,x),1.)
+        self.assertAlmostEqual(distance_correlation(x,y),0.,places=7)
+
+    def test_rangs_validation_figes(self):
+        from analyses_chapitre3 import associations_classes
+        train=pd.DataFrame({'a':[1,1,2,2], 'b':[2,2,1,1], 'constante':1})
+        valid=train.assign(b=[1,1,2,2])
+        r=associations_classes(train,valid)
+        self.assertAlmostEqual(r["rho_classes"].at["a","b"],-1)
+        self.assertAlmostEqual(r["rho_validation"].at["a","b"],1)
+        self.assertAlmostEqual(r["V_validation"].at["a","b"],1)
+        self.assertTrue(r["rho_classes"].constante.isna().all())
+        with self.assertRaises(ValueError):
+            associations_classes(train,valid.drop(columns='a'))
+
+    def test_gain_apparie_et_sensibilite(self):
+        from analyses_chapitre3 import sensibilite_s2, diagnostic_logit
+        rng=np.random.default_rng(383)
+        c=pd.DataFrame(dict(retard_max_48m=rng.integers(1,4,3000),
+                            nb_fenetres_retard=rng.integers(1,4,3000),
+                            poids_debits=rng.integers(1,7,3000)))
+        y=pd.Series((rng.random(len(c)) < (.03*c.retard_max_48m+.08*c.poids_debits)).astype(int))
+        tr,va=c.iloc[:2000],c.iloc[2000:]
+        d=dict(cl=tr,y=y.iloc[:2000],valid=(va,y.iloc[2000:]))
+        diag=diagnostic_logit(tr,d["y"],*d["valid"])
+        self.assertGreater(diag.loc[2,'IC95_bas'],0)
+        self.assertAlmostEqual(diag.loc[2,'gain_AUC'],diag.loc[2,'AUC']-diag.loc[0,'AUC'])
+        ref=c.copy()
+        test=sensibilite_s2(d)
+        self.assertEqual(list(test.K),[6,5])
+        self.assertEqual(list(test.pentes),[7,6])
+        self.assertAlmostEqual(diag.loc[2,'AUC'],test.loc[0,'AUC'])
+        pd.testing.assert_frame_equal(c,ref)
+
+    def test_volume_et_monotonie(self):
+        from discretisation import apprendre
+        from functions_pm import appliquer
+        m=pd.Series(np.repeat(np.arange(4),1000))
+        x=pd.Series(np.arange(len(m))%1000 < np.repeat([150,850,150,850],1000))
+        y=pd.Series((np.arange(len(m))%10<np.where(x,6,1)).astype(int))
+        self.assertEqual(appliquer(x,apprendre(x,y,m)).nunique(),1)
+        self.assertEqual(appliquer(x,apprendre(x,y)).nunique(),2)
 
 if __name__=='__main__':
     unittest.main()

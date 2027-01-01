@@ -19,20 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'data/controle/chapitre3'
 OUT.mkdir(exist_ok=True, parents=True)
 SAS = ROOT / 'data/_01_99__ensai_pro_final.sas7bdat.gz'
-# Facteurs observés après estimation, utilisés seulement pour les comparaisons
-# du chapitre 3. Le chapitre 1 publié garde ses propres grilles historiques.
-MODELES = {
-    1: ['solde_DAV_moyen', 'anciennete_jour_sain_M0', 'poids_debits', 'CODETAJUR', 'tresorerie_en_mois_ca', 'naf_division', 'retard_max_48m', 'mois_depuis_DATE_DERNIER_DFO'],
-    2: ['solde_DAV_moyen', 'engagement_DAV', 'decouvert_en_mois_ca', 'ARR_GDT', 'part_court_terme', 'poids_debits', 'CRTOC_AG_NBJDEB_2T_IND_0015', 'CODNAF2', 'mois_depuis_DATE_DERNIER_DFO'],
-    3: ['CODNAF2', 'solde_DAV_moyen', 'MINSOLDE_PAR', 'retard_max_48m', 'couverture_decouvert', 'CRTOC_AG_MVTAFF_IND_0010', 'SOLDE_RATIO_T_vs_HIST'],
-    4: ['solde_crediteur', 'engagement_DAV', 'nb_fenetres_arr_actives', 'retard_max_48m', 'part_court_terme', 'CRTAD_AG_SOLDE_T', 'CODNAF2', 'NB_CCT_PRO', 'defaut_12m'],
-}
 # Index et empreintes des seules cellules de calcul employées. Pas d'exécution de
 # graphiques, d'exports, de modèles ou de cellules non vérifiées.
 CELLS = {1:[13,35,37,40,45],2:[13,35,37,40,45],
-         3:[26,31,58,64,97,103,106,107],
+         3:[26,31,58,64,97,103,107],
          4:[13,35,37,40,46]}
-DIGEST = {1: '371f6acdb48798b6d263feba69b0d3b47c852820bec98f00035695664ac8e092', 2: '7399b62a402f319ea185e91b2f0da5d3da1a29061538b72788e31fafa4982965', 3: 'bb77701b6cc7e086669d3d4068289727d37cfee7b6b3e48ccab4bd926d494211', 4: '70a7badd10236bd39c7152b67fc2a35f9f9baa4adc712062fd54060e08547ddc'}
+DIGEST = {1: '278822ea360879b3aabeee40684f943da68067ff5ce8e6f34adb9e643d1c26a5', 2: 'fc8bceb966258cc4e699c1afacbc6a7f0e02e7d47b89f9345ed8115b874637a7', 3: 'b55dbb02c724d75ababc01413ab7d3f765caf98a9840b6a136ad350d941dbfca', 4: '6440fe473a5ef52946869ef91ed9843e8e63ea5b605d7e24646de5b36a7b09fc'}
 
 def sources(i):
     path = next((ROOT/'src').glob(f'0{i}_segment*'+('_v2' if i==4 else '')+'.ipynb'))
@@ -69,13 +61,14 @@ def preparation(i):
             cell(j)
         raw=env['train'][env['candidates']]
         yraw=env['train'][pm.CIBLE]
-        x=env['app'][env['variables']]
-        y=env['y_app']
-        cl=env['classes_app']
+        x=env['train'][env['variables']]
+        y=yraw
+        cl=env['classes_train']
+        mois,mv=[env[n][pm.DATE] for n in ('train','valid')]
         scope=env['ordre']
         rules=env['regles']
         detail=env['synthese']
-        valid=None
+        valid=(env['classes_valid'],env['valid'][pm.CIBLE])
     else:
         env['train'],env['valid'],env['test']=f.decouper(f.charger_segment(SAS))
         for j in CELLS[i]:
@@ -83,21 +76,22 @@ def preparation(i):
             if j==31: raw=env['X_train'].copy()
             if j==107:
                 x,xv=[env[n] for n in ('X_train','X_valid')]
-        rules=env['regles']
+        mois,mv=[env[n][pm.DATE] for n in ('train_prep','valid_prep')]
+        rules={v:r['commun'] for v,r in env['regles'].items()}
         yraw=y=env['y_train']
-        cl,cv=[pd.DataFrame({v:f.appliquer_classes(d[v],rules[v]) for v in x}) for d in (x,xv)]
+        cl,cv=[pm.classer(d,rules) for d in (x,xv)]
         valid=(cv,env['y_valid'])
         scope=list(env['retenues_9'])
         detail=env['synthese']
     assert set(scope)==set(x)==set(cl), 'Une variable a disparu avant la régression'
     assert raw.index.equals(yraw.index) and x.index.equals(y.index) and cl.index.equals(y.index)
-    assert not cl.isna().any().any() and set(MODELES[i])<=set(cl)
+    assert not cl.isna().any().any()
     if valid:
         assert valid[0].index.equals(valid[1].index) and not valid[0].isna().any().any()
-    assert [None,(96287,1124),(67276,2768),(23373,222),(23110,815)][i]==(len(y),y.sum())
+    assert [None,(72215,841),(50457,2072),(23373,222),(17332,612)][i]==(len(y),y.sum())
     print('S',i,raw.shape,yraw.sum(),x.shape,cl.shape,len(scope),'constants',cl.nunique().eq(1).sum())
     # Fichiers de calcul locaux, exclus de l'archive du rapport.
-    pd.to_pickle(dict(raw=raw,yraw=yraw,x=x,y=y,cl=cl,valid=valid,scope=scope,rules=rules,detail=detail),
+    pd.to_pickle(dict(raw=raw,yraw=yraw,x=x,y=y,cl=cl,valid=valid,scope=scope,rules=rules,detail=detail,mois=mois,mv=mv,registre=env['registre']),
                  OUT/f's{i}.pkl')
 
 if __name__=='__main__':

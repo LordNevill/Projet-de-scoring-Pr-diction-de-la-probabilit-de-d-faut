@@ -1,0 +1,178 @@
+\sansminitoc
+\chapter{Grilles de score}
+\label{chap:annexe-grilles}
+
+Cette annexe donne la grille complète de chaque segment (tableaux~\ref{tab:grille-s1} à~\ref{tab:grille-s4}). Le score d'un client est la somme des points de ses classes : il vaut 1000 lorsque toutes ses variables sont dans la classe la moins risquée, et 0 lorsqu'elles sont toutes dans la plus risquée. Les coefficients sont ceux de la régression du chapitre~\ref{chap:modelisation}, et leur conversion en points est expliquée au chapitre~\ref{chap:echelle}. Les montants sont dans l'unité du fichier.
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Grille de score de S1, personnes morales sans engagement}
+\label{tab:grille-s1}
+\begin{tabularx}{\textwidth}{@{}lc>{\raggedright\arraybackslash}Xrrr@{}}
+\toprule
+Variable & Classe & Valeurs & Part (\%) & Coefficient & Points \\
+\midrule
+\varname{solde_DAV_moyen} & 1 & au moins 36\,290 & 19,0 & 0 & 279 \\
+ & 2 & 16\,450 à 36\,290 & 11,0 & 0,767 & 191 \\
+ & 3 & 5\,344 à 16\,450 & 18,0 & 0,962 & 169 \\
+ & 4 & 1\,288 à 5\,344 & 21,0 & 1,363 & 123 \\
+ & 5 & 245,6 à 1\,288 & 16,0 & 1,621 & 93 \\
+ & 6 & moins de 245,6 ou manquant & 15,0 & 2,430 & 0 \\
+\addlinespace[2pt]
+\varname{anciennete_jour_sain_M0} & 1 & au moins 2\,100 jours ou manquant & 46,2 & 0 & 72 \\
+ & 2 & 1\,185 à 2\,100 jours & 13,9 & 0,262 & 42 \\
+ & 3 & 334 à 1\,185 jours & 20,6 & 0,601 & 3 \\
+ & 4 & moins de 334 jours & 19,3 & 0,626 & 0 \\
+\addlinespace[2pt]
+\varname{poids_debits} & 1 & au plus $1{,}73\times10^{-5}$ ou manquant & 84,9 & 0 & 89 \\
+ & 2 & plus de $1{,}73\times10^{-5}$ & 15,1 & 0,771 & 0 \\
+\addlinespace[2pt]
+\varname{CODETAJUR} & 1 & 9200, 9100 & 9,9 & 0 & 218 \\
+ & 2 & 6540, 9220, 6599, 9110, 5485, 6589 & 39,8 & 1,001 & 103 \\
+ & 3 & 9210, 5498, 8300, 8311, 5202, 5470 et autres codes & 7,8 & 1,484 & 47 \\
+ & 4 & 5499, 5720 & 22,4 & 1,722 & 20 \\
+ & 5 & 5710 ou manquant & 20,0 & 1,896 & 0 \\
+\addlinespace[2pt]
+\varname{tresorerie_en_mois_ca} & 1 & au moins 0,0083 & 41,9 & 0 & 61 \\
+ & 2 & moins de 0,0083 ou manquant & 58,1 & 0,533 & 0 \\
+\addlinespace[2pt]
+\varname{naf_division} & 1 & 94, 86 & 19,1 & 0 & 117 \\
+ & 2 & 68, 85, 66 & 30,0 & 0,326 & 80 \\
+ & 3 & 81, 64, 93 & 7,0 & 0,395 & 72 \\
+ & 4 & 70, 00, 62, 69, 82, 71, 41 & 16,9 & 0,475 & 63 \\
+ & 5 & 47, 96, 74, 90, 88, 59, 10, 55 et autres divisions & 15,5 & 0,810 & 24 \\
+ & 6 & 43, 56, 46, 49, 45 ou manquant & 11,5 & 1,020 & 0 \\
+\addlinespace[2pt]
+\varname{retard_max_48m} & 1 & aucun retard & 85,0 & 0 & 58 \\
+ & 2 & au moins un retard ou manquant & 15,0 & 0,504 & 0 \\
+\addlinespace[2pt]
+\varname{mois_depuis_DATE_DERNIER_DFO} & 1 & aucun défaut connu & 98,2 & 0 & 106 \\
+ & 2 & au moins un défaut passé & 1,8 & 0,922 & 0 \\
+\bottomrule
+\end{tabularx}
+\source
+\notetab{parts calculées sur le développement. \varname{CODETAJUR} : codes de forme juridique ; \varname{naf_division} : divisions NAF. Seuls les premiers codes des longues listes sont cités.}
+\end{table}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Grille de score de S2, personnes morales avec engagement}
+\label{tab:grille-s2}
+\begin{tabularx}{\textwidth}{@{}lc>{\raggedright\arraybackslash}Xrrr@{}}
+\toprule
+Variable & Classe & Valeurs & Part (\%) & Coefficient & Points \\
+\midrule
+\varname{solde_DAV_moyen} & 1 & au moins 138\,700 & 11,0 & 0 & 355 \\
+ & 2 & 72\,770 à 138\,700 & 8,0 & 0,876 & 265 \\
+ & 3 & 24\,200 à 72\,770 & 16,0 & 1,296 & 222 \\
+ & 4 & 10\,760 à 24\,200 & 11,0 & 2,127 & 137 \\
+ & 5 & 1\,108 à 10\,760 & 25,0 & 2,530 & 96 \\
+ & 6 & 13,0 à 1\,108 & 12,0 & 2,964 & 52 \\
+ & 7 & moins de 13,0 ou manquant & 17,0 & 3,471 & 0 \\
+\addlinespace[2pt]
+\varname{decouvert_en_mois_ca} & 1 & renseigné & 85,7 & 0 & 97 \\
+ & 2 & manquant (aucun mouvement d'affaires moyen) & 14,3 & 0,950 & 0 \\
+\addlinespace[2pt]
+\varname{part_court_terme} & 1 & presque nulle (au plus $2{,}63\times10^{-5}$) & 58,0 & 0 & 152 \\
+ & 2 & jusqu'à 0,955 & 19,0 & 1,170 & 33 \\
+ & 3 & plus de 0,955 ou manquant & 23,0 & 1,491 & 0 \\
+\addlinespace[2pt]
+\varname{CRTOC_AG_NBJDEB_IND_0015} & 1 & au plus 2,5 jours & 77,4 & 0 & 87 \\
+ & 2 & 2,5 à 9,5 jours & 6,2 & 0,271 & 59 \\
+ & 3 & 9,5 à 24,5 jours & 5,7 & 0,474 & 38 \\
+ & 4 & 24,5 à 52,5 jours & 5,5 & 0,508 & 35 \\
+ & 5 & plus de 52,5 jours ou manquant & 5,3 & 0,849 & 0 \\
+\addlinespace[2pt]
+\varname{retard_max_12m} & 1 & aucun retard & 87,0 & 0 & 108 \\
+ & 2 & jusqu'à 22 jours ou manquant & 7,1 & 0,310 & 76 \\
+ & 3 & plus de 22 jours & 6,0 & 1,053 & 0 \\
+\addlinespace[2pt]
+\varname{CODETAJUR} & 1 & 5485, 6540, 6599, 6589 & 42,2 & 0 & 129 \\
+ & 2 & 5499, 5498, 5470, 5785, 5202, 5770 et autres codes & 36,0 & 0,938 & 33 \\
+ & 3 & 5710, 9220, 5720 ou manquant & 21,8 & 1,265 & 0 \\
+\addlinespace[2pt]
+\varname{mois_depuis_DATE_DERNIER_DFO} & 1 & aucun défaut connu & 97,7 & 0 & 72 \\
+ & 2 & au moins un défaut passé & 2,3 & 0,704 & 0 \\
+\bottomrule
+\end{tabularx}
+\source
+\notetab{parts calculées sur le développement. \varname{CODETAJUR} : codes de forme juridique, dont seuls les premiers sont cités dans les longues listes. Deux bornes sont arrondies : 13,0 pour 12,99 et 22 jours pour 21,98.}
+\end{table}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Grille de score de S3, personnes physiques sans engagement}
+\label{tab:grille-s3}
+\begin{tabular}{@{}lclrr@{}}
+\toprule
+Variable & Classe & Valeurs & Coefficient & Points \\
+\midrule
+\varname{solde_DAV_moyen} & 1 & \textcolor{red}{[bornes à compléter]} & 0 & 227 \\
+ & 2 & \textcolor{red}{[bornes à compléter]} & 0,79 & 137 \\
+ & 3 & \textcolor{red}{[bornes à compléter]} & 0,88 & 127 \\
+ & 4 & \textcolor{red}{[bornes à compléter]} & 1,62 & 43 \\
+ & 5 & \textcolor{red}{[bornes à compléter]} & 2,00 & 0 \\
+\addlinespace[2pt]
+\varname{MINSOLDE_PAR} & 1 & \textcolor{red}{[bornes à compléter]} & 0 & 143 \\
+ & 2 & \textcolor{red}{[bornes à compléter]} & 0,61 & 73 \\
+ & 3 & \textcolor{red}{[bornes à compléter]} & 0,76 & 56 \\
+ & 4 & \textcolor{red}{[bornes à compléter]} & 1,26 & 0 \\
+\addlinespace[2pt]
+\varname{retard_max_48m} & 1 & \textcolor{red}{[bornes à compléter]} & 0 & 132 \\
+ & 2 & \textcolor{red}{[bornes à compléter]} & 0,81 & 40 \\
+ & 3 & \textcolor{red}{[bornes à compléter]} & 0,85 & 35 \\
+ & 4 & \textcolor{red}{[bornes à compléter]} & 1,16 & 0 \\
+\addlinespace[2pt]
+\varname{CRTAE_AG_SLDEPA} & 1 & \textcolor{red}{[bornes à compléter]} & 0 & 102 \\
+ & 2 & \textcolor{red}{[bornes à compléter]} & 0,60 & 34 \\
+ & 3 & \textcolor{red}{[bornes à compléter]} & 0,90 & 0 \\
+\addlinespace[2pt]
+\varname{naf_section} & 1 & \textcolor{red}{[bornes à compléter]} & 0 & 104 \\
+ & 2 & \textcolor{red}{[bornes à compléter]} & 0,64 & 32 \\
+ & 3 & \textcolor{red}{[bornes à compléter]} & 0,92 & 0 \\
+\addlinespace[2pt]
+\varname{NB_CCT_PRO} & 1 & au moins un crédit court terme & 0 & 292 \\
+ & 2 & aucun crédit court terme & 2,57 & 0 \\
+\bottomrule
+\end{tabular}
+\source
+\notetab{coefficients et points recalculés à partir des odds ratios du tableau~\ref{tab:odds-ratios}, donc à un point près.}
+\end{table}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Grille de score de S4, personnes physiques avec engagement}
+\label{tab:grille-s4}
+\begin{tabularx}{\textwidth}{@{}lc>{\raggedright\arraybackslash}Xrrr@{}}
+\toprule
+Variable & Classe & Valeurs & Part (\%) & Coefficient & Points \\
+\midrule
+\varname{solde_crediteur} & 1 & au moins 291\,000 & 35,0 & 0 & 385 \\
+ & 2 & 32\,780 à 291\,000 & 30,0 & 1,035 & 238 \\
+ & 3 & 262,3 à 32\,780 & 21,0 & 1,954 & 106 \\
+ & 4 & moins de 262,3 ou manquant & 14,0 & 2,697 & 0 \\
+\addlinespace[2pt]
+\varname{ARR_GDT} & 1 & au plus 28 & 90,6 & 0 & 191 \\
+ & 2 & plus de 28 ou manquant & 9,4 & 1,338 & 0 \\
+\addlinespace[2pt]
+\varname{part_court_terme} & 1 & nulle ou presque & 44,2 & 0 & 128 \\
+ & 2 & positive ou manquante & 55,8 & 0,896 & 0 \\
+\addlinespace[2pt]
+\varname{CODETAJUR} & 1 & 1500 & 55,5 & 0 & 82 \\
+ & 2 & autres codes ou manquant & 44,5 & 0,572 & 0 \\
+\addlinespace[2pt]
+\varname{ANCIENNETE_modif} & 1 & au moins 396 mois & 17,8 & 0 & 133 \\
+ & 2 & 51 à 396 mois & 62,8 & 0,513 & 60 \\
+ & 3 & moins de 51 mois ou manquant & 19,4 & 0,930 & 0 \\
+\addlinespace[2pt]
+\varname{defaut_48m} & 1 & aucun défaut & 96,7 & 0 & 81 \\
+ & 2 & au moins un défaut ou manquant & 3,3 & 0,564 & 0 \\
+\bottomrule
+\end{tabularx}
+\source
+\notetab{parts calculées sur le développement. \varname{ARR_GDT} est exprimée dans l'unité du fichier. Le code juridique 1500 désigne les professions libérales.}
+\end{table}

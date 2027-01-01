@@ -3,10 +3,10 @@
 Les notebooks appellent ces fonctions dans l'ordre du cours :
 découpage -> préparation -> variables métier -> discrétisation -> régression logistique
 -> grille de score -> classes homogènes de risque (CHR) -> calibrage.
-Toutes les règles (bornes, WoE, coefficients, PD) sont apprises sur l'échantillon
-d'apprentissage (train + validation) puis appliquées telles quelles aux autres échantillons.
+Les classes initiales sont apprises sur le train. La régression peut ensuite utiliser le développement.
 """
 
+import discretisation
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
@@ -110,8 +110,10 @@ def preparer(d):
         d["mois_depuis_" + v] = (fin_mois.dt.year - date.dt.year) * 12 + (fin_mois.dt.month - date.dt.month)
 
     d["naf_division"] = d["CODNAF2"].astype(str).str.replace(".", "", regex=False).str[:2].where(d["CODNAF2"].notna())
-    for v in QUALI:
-        d[v] = d[v].astype(str).str.replace(r"\.0$", "", regex=True).where(d[v].notna())
+    # Un identifiant de profession ou de secteur ne définit pas un ordre de risque.
+    for v in [*QUALI, "CODNAF2", "CODITDBDF_PAR", "CODACVPRO_modif"]:
+        if v in d:
+            d[v] = d[v].astype(str).str.replace(r"\.0$", "", regex=True).where(d[v].notna())
     return d
 
 
@@ -185,8 +187,8 @@ def ecarts_relatifs(effectif, defauts, z=0.0):
 def _codes(x, regle):
     """Numéro d'intervalle provisoire (0, 1, ...) ; la classe manquante éventuelle est la dernière."""
     if regle["taux_modalites"] is not None:  # qualitative : modalité -> taux de défaut
-        x = x.map(regle["taux_modalites"]).fillna(regle["taux_global"]).where(x.notna())
-    code = pd.cut(regle["sens"] * x, [-np.inf] + regle["bornes"] + [np.inf], labels=False)
+        x = x.astype(object).map(regle["taux_modalites"]).fillna(regle["taux_global"]).where(x.notna())
+    code = pd.cut(regle["sens"] * x.astype(float), [-np.inf] + regle["bornes"] + [np.inf], labels=False)
     nb = len(regle["bornes"]) + 1
     return code.fillna(nb if regle["manquant"] == "seule" else regle["manquant"]).astype(int)
 
@@ -215,7 +217,7 @@ def decouper_variable(x, y, n_fin=100, part_min=0.05, ecart_min=0.30, z=0.0, moi
         rares = part.index[part < 0.01]
         taux = y.groupby(x.where(~x.isin(rares), "autres")).mean()
         regle["taux_modalites"] = {m: taux["autres" if m in rares else m] for m in part.index}
-        x = x.map(regle["taux_modalites"])
+        x = x.astype(object).map(regle["taux_modalites"])
 
     present = x.notna()
     xp, yp = x[present], y[present]
@@ -291,7 +293,7 @@ def libelles(regle):
             txt = ", ".join(str(m) for m, t in regle["taux_modalites"].items() if b[code] < t <= b[code + 1])
         else:
             bas, haut = sorted([regle["sens"] * b[code], regle["sens"] * b[code + 1]])
-            txt = f"{bas:.4g} à {haut:.4g}"
+            txt = (f"]{bas} , {haut}]" if regle["sens"] == 1 else f"[{bas} , {haut}[")
         textes.setdefault(numero, []).append(txt)
     if regle["manquant"] != "seule":
         textes[regle["numero"][regle["manquant"]]].append("manquant")
@@ -310,7 +312,7 @@ def taux_par_classe(classe, y):
     defauts = (t["defauts"] + 0.5) / (t["defauts"] + 0.5).sum()
     t["woe"] = np.log(sains / defauts)
     t["iv"] = (sains - defauts) * t["woe"]
-    return t.round(4)
+    return t
 
 
 def stabilite(classe, y, mois):
@@ -340,7 +342,7 @@ def psi(reference, comparee):
     return float(((q - p) * np.log(q / p)).sum())
 
 
-def discretiser(d, variables):
+def discretiser(d, variables, validation=None):
     """Discrétise chaque variable sur l'échantillon d'apprentissage d.
 
     Renvoie les règles, les tables par classe et une synthèse : nombre de classes, IV,
@@ -351,12 +353,17 @@ def discretiser(d, variables):
     for v in variables:
         if d[v].isna().all() or d[v].nunique(dropna=False) == 1:
             continue
-        regles[v] = decouper_variable(d[v], y, mois=mois)
+        regles[v] = discretisation.apprendre(d[v], y, mois)
         classe = appliquer(d[v], regles[v])
         tables[v] = taux_par_classe(classe, y)
         lignes.append({"variable": v, "nb_classes": classe.nunique(), "IV": tables[v]["iv"].sum(),
                        "inversions_mensuelles": inversions(classe, y, mois),
                        "PSI_temps": psi(classe[mois == mois.min()], classe[mois == mois.max()])})
+        if validation is not None:
+            cv = appliquer(validation[v], regles[v])
+            tv = taux_par_classe(cv, validation[CIBLE])
+            lignes[-1].update(IV_valid=tv.iv.sum(), PSI_valid=psi(classe, cv),
+                              inversions_valid=int((tv["taux_%"].diff() <= 0).sum()))
     synthese = pd.DataFrame(lignes).set_index("variable").sort_values("IV", ascending=False)
     return regles, tables, synthese.round(4)
 

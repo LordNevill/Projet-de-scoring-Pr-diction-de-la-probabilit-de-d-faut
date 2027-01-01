@@ -12,10 +12,10 @@ Le [classeur de contrôle actualisé](rapport/chapitre3/diagnostics_avant_modeli
 
 | Segment | Constantes | Entièrement manquantes | Copies exactes | Variables préparées | Dont une seule classe après découpage |
 |---|---:|---:|---:|---:|---:|
-| 1 | 90 | 18 | 0 | 66 | 25 |
-| 2 | 48 | 16 | 0 | 115 | 36 |
-| 3 | 60 | 5 | 1 | 116 | 12 |
-| 4 v2 | 14 | 2 | 1 | 178 | 42 |
+| 1 | 90 | 18 | 0 | 66 | 26 |
+| 2 | 48 | 16 | 0 | 115 | 40 |
+| 3 | 60 | 5 | 1 | 116 | 25 |
+| 4 v2 | 14 | 2 | 1 | 178 | 54 |
 
 Dans S3 et S4 v2, `CRTAT_IND_0205` est une copie de `CRTAD_IND_0205`. S3 recalcule aussi les quatre indicateurs examinés dans le notebook. `part_ca_chez_lcl` est entièrement vide sur le train. Les variables qui ne donnent qu’une classe restent dans les tableaux descriptifs. Leur effet ne peut pas être estimé dans la logistique sur indicatrices.
 
@@ -23,13 +23,13 @@ La référence du segment 4 est [le notebook 04 v2](src/04_segment_4_pp_avec_eng
 
 ## Rapport intégré et chapitre 3
 
-Les PDF, le classeur initial et les tests LR du chapitre 1 décrivent les modèles de référence antérieurs à cet élargissement. Les [coefficients PM archivés](rapport/chapitre3/coefficients_pm_reference.json) proviennent des sorties des notebooks 01 et 02 de la révision `76ee30f`. Si les scores sont réestimés, vérifier les facteurs et les dimensions des nouvelles régressions avant d’actualiser les tests LR et le texte du rapport.
+Les tests LR du chapitre 1 et les résultats des modèles des chapitres 4 à 6 décrivent les grilles de référence antérieures à l’harmonisation. Les [coefficients PM archivés](rapport/chapitre3/coefficients_pm_reference.json) proviennent des sorties des notebooks 01 et 02 de la révision `76ee30f`. Si les scores sont réestimés, vérifier les facteurs et les dimensions des nouvelles régressions avant d’actualiser les tests LR et le texte du rapport.
 
-Le [rapport complet](rapport/chapitre3/Projet_scoring.pdf) et les [sources LaTeX à compiler](rapport/chapitre3/Projet_scoring_chapitre_3.zip) intègrent les chapitres 1 et 3, les annexes A et B et les autres contributions de Projet_scoring_1. Compiler `main.tex` avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX. Les passages encore à rédiger dans les autres chapitres restent visibles.
+Le [rapport complet](rapport/chapitre3/Projet_scoring.pdf) et les [sources LaTeX à compiler](rapport/chapitre3/Projet_scoring_chapitre_3.zip) intègrent les contributions de Projet_scoring_2 et les annexes A à C. Les grilles de référence sont en annexe C. Compiler `main.tex` avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX.
 
-- Le [chapitre 3](rapport/chapitre3/Chapitre_3.pdf) consacre trois pages aux profils bruts et aux associations, cinq à la construction et à la discrétisation des variables, puis trois aux AFDM.
+- Le [chapitre 3](rapport/chapitre3/Chapitre_3.pdf) consacre trois pages aux profils et aux associations, deux à la construction des indicateurs et trois à la discrétisation, à sa validation et à ses implications pour la modélisation. L’AFDM de segmentation reste au chapitre 1.
 - L’[annexe B](rapport/chapitre3/Annexe_B.pdf) complète les résultats par segment, variable et classe. Les deux extraits sont destinés à l’impression. Les renvois fonctionnent dans le PDF complet.
-- Le [classeur des résultats agrégés](rapport/chapitre3/diagnostics_chapitre_3.xlsx) contient les définitions de classes et les contrôles de calcul. Sa feuille Lecture décrit chaque onglet.
+- Le [classeur des résultats agrégés](rapport/chapitre3/diagnostics_avant_modelisation_v2.xlsx) contient les définitions de classes et les contrôles de calcul. Sa feuille Lecture décrit chaque onglet.
 - Pour une insertion manuelle dans une autre copie du rapport, utiliser [les fichiers à copier](rapport/chapitre3/chapitre_3_a_copier.zip) et [les instructions](rapport/chapitre3/INTEGRATION.txt).
 
 ### Reproduire les analyses
@@ -45,9 +45,11 @@ python -m unittest discover -s src
 
 Le premier script réutilise les cellules de préparation des notebooks 01, 02, 03 et 04 v2 pour S4. Les empreintes vérifient que les cellules correspondent à la version étudiée. En cas de changement, réexaminer les index et les transformations avant de renouveler ces empreintes. S3 et S4 sont filtrés directement dans le fichier de développement SAS. Les données individuelles intermédiaires dans `data/controle/chapitre3/` restent locales et ne font pas partie des livrables.
 
-L’analyse brute utilise le premier mois du tirage d’apprentissage dans chaque segment. La discrétisation reprend le périmètre des modèles, avec apprentissage et validation réunis pour S1, S2 et S4 v2, apprentissage seul pour S3. Les quatre AFDM portent sur les variables discrétisées complètes non constantes. Le calcul de sensibilité utilise les seules variables des régressions identifiées dans le script de préparation.
+Le [moteur commun](src/discretisation.py) apprend les classes sur le premier mois de chaque client du train. Le contrôle en validation précède la modélisation. Les 475 couples segment-variable comprennent 145 découpages à classe unique. Les absences rattachées à une classe font l’objet d’un test de Fisher descriptif dans le classeur.
 
-Les scripts produisent les agrégats, le classeur, les huit figures et les lignes de tableaux `v3_*.tex` et `b_*.tex`. Les sources livrées incorporent ces lignes directement pour faciliter le copier-coller. Lors d’une réestimation, actualiser les tableaux, les chiffres commentés et les figures avant de recompiler.
+Le classeur compare les IV initiales et finales, les V de Cramér et les corrélations de Spearman des classes sur les deux échantillons. Les feuilles Paires couvrent les 15 276 paires de variables à plusieurs classes. Les feuilles Logits décrivent les régressions exploratoires qui mesurent le gain apporté par la fréquence des retards ou le poids des débits. L’essai de fusion en S2 intervient après examen de la validation et ne remplace aucune règle.
+
+Les scripts produisent les agrégats, le classeur et huit figures. Le texte et les tableaux sont intégrés aux sources LaTeX et doivent être actualisés si les données changent. Les éléments de l’édition précédente sont conservés dans le sous-dossier historique.
 
 ## Chapitre 1 et version antérieure du rapport
 
@@ -91,13 +93,13 @@ python -m pip install -r requirements-segmentation.txt
 - **Analyse univariée** : distributions des variables quantitatives (statistiques descriptives, histogrammes) et fréquences des variables qualitatives.
 - **Analyse bivariée avec la cible** : taux de défaut par modalité ou par classe, tests d'association (χ², V de Cramer, Kruskal-Wallis) et mesures de pouvoir discriminant.
 - **Liens entre variables explicatives** : matrice de corrélations et V de Cramer pour repérer les redondances et la multicolinéarité.
-- **Sélection préliminaire** : choix des variables les plus discriminantes et élimination des variables redondantes ou peu informatives.
+- **Périmètre**. Les seules exclusions descriptives sont les variables vides, constantes ou strictement dupliquées. Les associations et les IV servent à documenter les variables. Les contrôles d’admissibilité et de rang interviennent lors de la modélisation.
 
-### 3. Segmentation
+### 3. Discrétisation des variables
 
 - **Discrétisation des variables quantitatives** : découpage en classes (quantiles, arbres de décision ou méthodes supervisées) pour capter les relations non linéaires avec le défaut.
 - **Regroupement des modalités** : fusion des modalités au comportement de risque proche, avec des classes d'effectif suffisant et des taux de défaut monotones.
-- **Stabilité des classes** : vérification de la cohérence des taux de défaut entre échantillons d'apprentissage et de test.
+- **Stabilité des classes** : vérification mensuelle des parts et des taux sur le train, puis contrôle des règles figées sur la validation.
 - **Mesure du pouvoir discriminant** : calcul du Weight of Evidence (WoE) et de l'Information Value (IV) pour chaque variable segmentée.
 
 ### 4. Modélisation du score de défaut

@@ -1,9 +1,11 @@
-"""Statistiques homogènes et AFDM des classes observées avant la régression."""
+"""Distributions, dépendances et stabilité des classes avant la régression."""
 import sys
 import numpy as np
 import pandas as pd
 from statsmodels.stats.proportion import proportion_confint
-from preparer_chapitre3 import OUT, ROOT, MODELES, pm
+from scipy import stats, sparse
+from sklearn.metrics import mutual_info_score
+from preparer_chapitre3 import OUT, ROOT, pm
 
 def distribution(c,y):
     t=y.groupby(c,observed=True).agg(n='size',d='sum')
@@ -42,207 +44,411 @@ def descriptif(x,y):
             c[x.isin(m[m<.01*len(y)].index)]='Autres'
     return desc,c.fillna('NR')
 
-def afdm(c,y):
-    # Cas entièrement qualitatif de l'AFDM. Les modalités vides sont absentes
-    # de la matrice. Une variable à K modalités a une inertie de K-1.
-    codes=[]; names=[]; labs=[]
-    for v in c:
-        z,m=pd.factorize(c[v],sort=True)
-        assert z.min()>=0 and len(m)>1
-        codes.append(z+len(labs))
-        names.extend([v]*len(m))
-        labs.extend(map(str,m))
-    n=len(c)
-    z=np.zeros((n,len(labs)),dtype=np.float64)
-    z[np.arange(n)[:,None],np.array(codes).T]=1
-    freq=z.mean(0)
-    z-=freq
-    z/=np.sqrt(freq)
-    vals,vec=np.linalg.eigh(z.T@z/n)
-    vals=vals[::-1].clip(min=0)
-    assert np.isclose(vals.sum(),len(labs)-c.shape[1])
-    vec=vec[:,::-1][:,:4]
-    # Signe fixé par la plus forte charge, sans recours à la cible.
-    vec*=np.sign(vec[np.abs(vec).argmax(0),np.arange(4)])
-    coord=z@vec
-    a=pd.DataFrame({'variable':names,'classe':labs,'part':freq*100})
-    for j in range(4):
-        a[f'C{j+1}']=100*vec[:,j]**2
-        a[f'F{j+1}']=vec[:,j]*np.sqrt(vals[j]/freq)
-        assert np.isclose(a[f'C{j+1}'].sum(),100)
-    b=a.groupby('variable')[[f'C{j}' for j in range(1,5)]].sum()
-    b['k']=a.variable.value_counts()
-    spec=pd.DataFrame({'axe':np.arange(1,len(vals)+1),'lambda':vals,'inertie':100*vals/vals.sum()})
-    spec['cumul']=spec.inertie.cumsum()
-    # Défaut illustratif uniquement, après construction du plan.
-    prof=[]
-    for j in range(2):
-        u=coord[:,j]/np.sqrt(vals[j])
-        for q in [0,1]:
-            prof.append(dict(axe=j+1,statut=q,centre=u[y.to_numpy()==q].mean()))
-    return dict(spectre=spec,contrib=b.reset_index(),modalites=a,centres=pd.DataFrame(prof))
+PANEL = ["nb_produits_distincts","nb_DAV","solde_DAV_moyen","solde_crediteur",
+         "CRTOC_AG_MVTAFF_IND_0010","CRTOC_AG_NBJDEB_IND_0015"]
+NOMS = ["Produits","DAV","Solde moyen","Créditeur","Activité","Jours déb."]
+QUALI = ["naf_division","CODETAJUR","CAUSE_SAIN_M0","CODITDBDF_PRO"]
 
 
-def sensibilite(i,d,out):
-    y=d['y'].astype(int)
-    # Comparaison avec les seules variables des grilles de référence.
-    s=out['discret']
-    pool=s.loc[s.modele & (s.k>1),'variable'].tolist()
-    a=afdm(d['cl'][pool],y)
-    out['axes_restreints']=a['contrib']
-    out['inertie_restreinte']=a['spectre']
-    out['centres_restreints']=a['centres']
-    # Un point distinct pour le solde exactement nul dans chacun des quatre segments.
-    x=d['raw']['solde_DAV_moyen']
-    u=pd.qcut(x.where(x.ne(0)),5,labels=['Q1','Q2','Q3','Q4','Q5']).astype('string')
-    u[x.eq(0)]='Zéro'
-    out['solde_compare']=distribution(u.fillna('NR'),d['yraw'])
-    # Bornes exploitables sans recourir à des numéros triés comme du texte.
-    labels=[]
-    for v in d['cl']:
-        r=d['rules'][v]
-        if i!=3:
-            mapping={}
-            edges=[-np.inf,*r['bornes'],np.inf]
-            for k,cl in r['numero'].items():
-                if k>=len(edges)-1:
-                    txt="Manquant"
-                elif r['taux_modalites'] is not None:
-                    txt=', '.join(str(m) for m,t in r['taux_modalites'].items()
-                                 if edges[k]<r['sens']*t<=edges[k+1])
-                else:
-                    l,h=edges[k:k+2]
-                    txt=f"]{l} ; {h}]" if r['sens']==1 else f"[{-h} ; {-l}["
-                if r['manquant']==k: txt+=' + manquant'
-                # Plusieurs intervalles peuvent avoir été fusionnés dans S4 v2.
-                cle=str(cl)
-                mapping[cle]=' ∪ '.join(filter(None,[mapping.get(cle),txt]))
-        else:
-            mapping={c:c for c in r['libelles'].values()}
-        for k,txt in mapping.items():labels.append(dict(variable=v,classe=k,definition=txt))
-    out['discret_classes']=out['discret_classes'].merge(pd.DataFrame(labels),how='left',on=['variable','classe'],validate='one_to_one')
-    assert out['discret_classes'].definition.notna().all()
+def liaison(tab):
+    """Test asymptotique avec indicateur de fragilité et V brut, sans correction de Yates."""
+    if len(tab)<2 or tab.d.sum() in [0, tab.n.sum()]:
+        return dict(V=np.nan)
+    chi,p,_,att=stats.chi2_contingency([tab.d,tab.n-tab.d],correction=False)
+    return dict(V=np.sqrt(chi/tab.n.sum()),chi2=chi,p_chi=p,attendus_min=att.min(),
+                pct_attendus_inf5=100*(att<5).mean())
+
+
+def matrice_v(c):
+    """Tables de contingence par produit des indicatrices. Classe constante hors calcul."""
+    out=pd.DataFrame(np.nan,index=c.columns,columns=c.columns)
+    actifs=c.loc[:, c.nunique()>1]
+    if actifs.empty:
+        return out
+    codes=[pd.factorize(actifs[v])[0] for v in actifs]
+    k=np.array([a.max()+1 for a in codes])
+    deb=np.cumsum(k)-k
+    z=sparse.csr_matrix((np.ones(actifs.size), (np.tile(np.arange(len(c)),len(k)),
+                         np.concatenate([a+b for a,b in zip(codes,deb)]))),shape=(len(c),sum(k)))
+    obs=(z.T@z).toarray()
+    tailles=obs.diagonal()
+    terme=obs**2/np.outer(tailles,tailles)
+    phi=np.add.reduceat(np.add.reduceat(terme,deb,axis=0),deb,axis=1)-1
+    out.loc[actifs.columns,actifs.columns]=np.sqrt(phi.clip(0)/np.minimum.outer(k-1,k-1))
+    return out
+
+
+def panel(x):
+    z=x[PANEL].astype(float).dropna()
+    r=z.corr()
+    vals=np.linalg.eigvalsh(r)[::-1]
+    diag=pd.DataFrame(dict(variable=PANEL,VIF=np.diag(np.linalg.inv(r)),
+                           composante=np.arange(1,len(PANEL)+1),inertie_pct=100*vals/len(vals),
+                           indice_condition=np.sqrt(vals[0]/vals)))
+    return dict(pearson=r,spearman=z.corr(method="spearman"),kendall=z.corr(method="kendall"),
+                diagnostic=diag)
+
 
 def analyse(i):
     d=pd.read_pickle(OUT/f's{i}.pkl')
-    cols=['variable','classe']
-    y=d['y'].astype(int)
-    out={}
-    for phase,x,target in [('brut',d['raw'],d['yraw'].astype(int)),('discret',d['cl'],y)]:
-        summary=[]; detail=[]
-        for v in x:
-            if phase=='brut':
-                stats,c=descriptif(x[v],target)
-            else:
-                c=x[v]
-                stats={'n':len(target),'absents':100*d['x'][v].isna().mean(),
-                       'modele':v in MODELES[i]}
-            tab=distribution(c,target)
-            stats.update(variable=v,k=len(tab),IV=tab.iv.sum(),maxpart=tab.part.max(),
-                         minpart=tab.part.min(),mind=tab.d.min(),minr=tab.taux.min(),maxr=tab.taux.max())
-            if phase=='discret' and d['valid']:
-                cv,yv=d['valid']
-                tv=distribution(cv[v],yv.astype(int))
-                stats['IVv']=tv.iv.sum()
-                stats['nouveau']=int((~cv[v].isin(c.unique())).sum())
-                tab=tab.merge(tv[['classe','n','d','part','taux']].add_suffix('_v'),
-                              left_on='classe',right_on='classe_v',how='outer')
-                tab['classe']=tab.classe.fillna(tab.pop('classe_v'))
-            tab['variable']=v
-            summary.append(stats)
-            detail.append(tab)
-        out[phase]=pd.DataFrame(summary).sort_values('IV',ascending=False)
-        out[phase+'_classes']=pd.concat(detail,ignore_index=True)
-    s=out['discret']
-    active=s.loc[s.k>1,'variable'].tolist()
-    assert set(d['scope']) == set(s.variable), "Périmètre incomplet, rejouer la préparation"
-    # L'AFDM et le V de Cramér exigent plusieurs classes. Le descriptif reste exhaustif.
-    c=d['cl'][active]
-    assert set(MODELES[i])<=set(active)
-    print(i,len(active),len(s),flush=True)
-    out.update(afdm(c,y))
-    data=[]
-    codes={v:pd.factorize(c[v]) for v in active}
-    for a,v in enumerate(active):
-        x,lx=codes[v]
-        for w in active[:a]:
-            z,lz=codes[w]
-            n,m=len(lx),len(lz)
-            tab=np.bincount(x*m+z,minlength=n*m).reshape(n,m)
-            attendu=np.outer(tab.sum(axis=1),tab.sum(axis=0))/len(c)
-            ct=((tab-attendu)**2/attendu).sum()
-            data.append((v,w,np.sqrt(ct/(len(c)*(min(n,m)-1)))))
-    out['liaisons']=pd.DataFrame(data,columns=['x','y','V']).sort_values('V',ascending=False)
-    for name in ['brut','discret','spectre','contrib','centres','liaisons']:
-        print(name,out[name].head(2).round(3).to_string(index=False),flush=True)
-    sensibilite(i,d,out)
+    x,y,c=d['x'],d['y'].astype(int),d['cl']
+    cv,yv=d['valid']
+    assert x.index.equals(c.index) and cv.index.equals(yv.index)
+    out=panel(x)
+    lignes,brut,classes,historique=[],[],[],[]
+    qual={}
+    for v in x:
+        a=x[v]
+        desc,groupes=descriptif(a,y)
+        num=pd.api.types.is_numeric_dtype(a)
+        if not num:
+            qual[v]=groupes
+        init=distribution(groupes,y)
+        brut.append(init.assign(variable=v))
+        tr=distribution(c[v],y)
+        va=distribution(cv[v],yv)
+        labs=pm.libelles(d['rules'][v])
+        for nom,tab in [('train',tr),('validation',va)]:
+            classes.append(tab.assign(variable=v,echantillon=nom,valeurs=tab.classe.astype(int).map(labs)))
+        info=dict(variable=v,origine="source" if v in d["raw"] else "construite",
+                  type="num" if num else "qual",**desc,**liaison(init),IV_initial=init.iv.sum(),
+                  MI=mutual_info_score(y,groupes),K=len(tr),IV=tr.iv.sum(),V_final=liaison(tr)["V"],
+                  IV_valid=va.iv.sum(),PSI_valid=pm.psi(c[v],cv[v]),
+                  inversions_valid=int((va.taux.diff()<=0).sum()))
+        if num and desc["distinct"]>1:
+            a0,a1=[a[y==q].dropna().astype(float) for q in (0,1)]
+            if min(len(a0),len(a1))>1:
+                h,p=stats.kruskal(a0,a1)
+                f,pf=stats.f_oneway(a0,a1)
+                n=len(a0)+len(a1)
+                info.update(H=h,p_KW=p,F=f,p_F=pf,eta2=f/(f+n-2) if np.isfinite(f) else 1.,
+                            KS=stats.ks_2samp(a0,a1,method="asymp").statistic,
+                            moy_sains=a0.mean(),moy_defauts=a1.mean(),med_sains=a0.median(),med_defauts=a1.median())
+        for nom,g,b,m in [('train',c[v],y,d['mois']),('validation',cv[v],yv,d['mv'])]:
+            tab=b.groupby([m,g]).agg(n="size",d="sum")
+            tab.index.names=['mois','classe']
+            tab['part']=100*tab.n/tab.n.groupby(level=0).transform('sum')
+            tab['taux']=100*tab.d/tab.n
+            historique.append(tab.reset_index().assign(variable=v,echantillon=nom))
+            inv=pm.inversions(g,b,m)
+            psi=max(pm.psi(c[v],g[m==t]) for t in m.unique())
+            info["mois_inverses_"+nom]=inv
+            info["psi_max_"+nom]=psi
+            if nom=='train' and len(tr)>1:
+                assert tr.part.min()>=5-1e-8 and tr.d.min()>=10 and inv<=1 and psi<.1
+                assert (tr.taux.pct_change().dropna()>=.30-1e-10).all()
+        lignes.append(info)
+    out.update(bilan=pd.DataFrame(lignes),avant=pd.concat(brut,ignore_index=True),
+               apres=pd.concat(classes,ignore_index=True),mois=pd.concat(historique,ignore_index=True),
+               cramer=matrice_v(c),qualitatives=matrice_v(pd.DataFrame(qual)),
+               retraits=pd.Series(d['registre']).rename_axis('variable').reset_index(name='motif'))
     pd.to_pickle(out,OUT/f'res{i}.pkl')
+    print(i,len(lignes),len(out['apres']),flush=True)
 
-def exporter():
-    from openpyxl.styles import Alignment, Font, PatternFill
+
+def distance_correlation(x, y):
+    """Corrélation de distance empirique, condensée sur les valeurs distinctes."""
+    t=pd.crosstab(x,y)
+    p=t.to_numpy()/t.to_numpy().sum()
+    def centre(v, freq):
+        z=v.to_numpy(dtype=float)
+        a=np.abs(z[:,None]-z)
+        u=a@freq
+        return a-u[:,None]-u+u@freq
+    a,b=centre(t.index,p.sum(1)),centre(t.columns,p.sum(0))
+    denom=np.linalg.norm(a*p.sum(1)**.5*p.sum(1)[:,None]**.5)*np.linalg.norm(b*p.sum(0)**.5*p.sum(0)[:,None]**.5)
+    return np.sqrt(max(0, ((p.T@a@p)*b).sum()/denom)) if denom else np.nan
+
+
+# Même panel de classes ordonnées pour tous les segments.
+PANEL_CLASSES = ["retard_max_48m", "nb_fenetres_retard", "poids_debits",
+                 "CRTOC_AG_NBJDEB_IND_0015", "naf_division", "CODETAJUR"]
+EXEMPLES = [PANEL_CLASSES[3], "engagement_DAV", "naf_division", "nb_fenetres_arr_actives"]
+
+
+def associations_classes(c, cv):
+    """Les rangs sont toujours ceux du train, même si les taux s'inversent en validation."""
+    if not c.columns.equals(cv.columns) or c.isna().any().any() or cv.isna().any().any():
+        raise ValueError("Classes manquantes ou colonnes différentes")
+    return {"rho_classes": c.rank().corr(), "rho_validation": cv.rank().corr(),
+            "V_validation": matrice_v(cv)}
+
+
+def diagnostic_logit(c, y, cv, yv):
+    """Comparer sur les mêmes clients trois modèles exploratoires sans sélection ni recalage."""
+    import statsmodels.api as sm
+    from sklearn.metrics import roc_auc_score, log_loss
+
+    def ajuster(variables):
+        def design(t):
+            return pd.DataFrame({"const": 1., **{
+                f"{v}_{k}": t[v].eq(k).astype(float)
+                for v in variables for k in sorted(c[v].unique())[1:]}}, index=t.index)
+        X=design(c)
+        if np.linalg.matrix_rank(X.to_numpy()) < X.shape[1]:
+            raise ValueError("Plan logistique de diagnostic non identifiable")
+        fit=sm.GLM(y,X,family=sm.families.Binomial()).fit()
+        if not fit.converged:
+            raise RuntimeError("Échec du diagnostic logistique")
+        score=fit.predict(design(cv)).to_numpy()
+        # Placements de DeLong. Les ex aequo comptent pour une demi-paire.
+        sains,defauts=score[yv==0],score[yv==1]
+        def rang(a,b):
+            b=np.sort(b)
+            return (np.searchsorted(b,a,'left')+np.searchsorted(b,a,'right'))/(2*len(b))
+        placements=(rang(defauts,sains),1-rang(sains,defauts))
+        return dict(variables=" + ".join(variables),pentes=X.shape[1]-1,
+                    AUC=roc_auc_score(yv,score),perte_log=log_loss(yv,score)),placements
+
+    lignes=[]
+    for ajout in (None, PANEL_CLASSES[1], PANEL_CLASSES[2]):
+        ligne,parts=ajuster([PANEL_CLASSES[0]]+([ajout] if ajout else []))
+        if ajout is None:
+            base=parts
+        else:
+            delta=ligne['AUC']-lignes[0]['AUC']
+            marge=1.96*np.sqrt(sum(np.var(a-b,ddof=1)/len(a) for a,b in zip(parts,base)))
+            ligne.update(gain_AUC=delta,IC95_bas=delta-marge,IC95_haut=delta+marge)
+        lignes.append(ligne)
+    return pd.DataFrame(lignes)
+
+
+def sensibilite_s2(d):
+    """Essai a posteriori motivé par l'inversion en validation, sans réécrire les coupures."""
+    c,y=d["cl"],d['y']
+    cv,yv=d["valid"]
+    lignes=[]
+    for fusion in (False,True):
+        def appliquer(t):
+            if not fusion:
+                return t
+            return t.assign(poids_debits=t.poids_debits.replace({4:3,5:4,6:5}))
+        a,b=appliquer(c),appliquer(cv)
+        diag=diagnostic_logit(a,y,b,yv).iloc[2]
+        lignes.append(dict(version="Fusion 3 et 4" if fusion else "Initiale",
+                           K=a.poids_debits.nunique(),IV=distribution(a.poids_debits,y).iv.sum(),
+                           IV_valid=distribution(b.poids_debits,yv).iv.sum(),
+                           pentes=diag.pentes,AUC=diag.AUC,perte_log=diag.perte_log))
+    return pd.DataFrame(lignes)
+
+
+def bilan_decoupage(i,d,out):
+    """Avant = groupes descriptifs. Après = classes supervisées sur les mêmes lignes."""
+    from perimetre import entree_modele
+    c,y=d["cl"],d["y"]
+    cv,yv=d["valid"]
+    a=out["bilan"].set_index("variable").copy()
+    a["delta_decoupage"]=a.IV-a.IV_initial
+    a["delta_validation"]=a.IV_valid-a.IV
+    a["pentes"]=a.K-1
+    a["ecart_min_valid"]=out["apres"].query('echantillon=="validation"').groupby("variable").apply(
+        lambda t: t.sort_values("classe",key=lambda s:s.astype(int)).taux.diff().min(),
+        include_groups=False)
+    taux=out["apres"].query('echantillon=="validation"').pivot(index="variable",columns="classe",values="taux")
+    taux=taux.reindex(columns=sorted(taux.columns,key=int))
+    prec=taux.shift(1,axis=1)
+    a["ecart_30_valid"]=(~((taux+1.e-10 < 1.30*prec)|(taux==prec)).any(axis=1)).where(
+        (a.K>1)&(taux.count(axis=1).eq(a.K)))
+    eligibles,_=entree_modele(list(c),pp=i>=3)
+    a["admissible"]=a.index.isin(eligibles)
+    a["classe_unique"]=a.K.eq(1)
+    out["bilan"]=a.reset_index()
+    out.update(associations_classes(c,cv))
+    initial=pd.DataFrame({v:descriptif(d["x"][v],y)[1] for v in c})
+    out["V_initial"]=matrice_v(initial)
+    # Paires non ordonnées. Le seuil de 0,70 ne sert qu'à repérer des cas à examiner.
+    colonnes=list(c.columns[c.nunique()>1])
+    j,k=np.triu_indices(len(colonnes),1)
+    noms=np.asarray(colonnes)
+    paires=pd.DataFrame({"variable":noms[j],"autre":noms[k]})
+    for key in ["V_initial","cramer","V_validation","rho_classes","rho_validation"]:
+        paires[key]=out[key].loc[colonnes,colonnes].to_numpy()[j,k]
+    paires["delta_V"]=paires.cramer-paires.V_initial
+    paires["deux_admissibles"]=paires.variable.isin(eligibles)&paires.autre.isin(eligibles)
+    out["paires"]=paires.sort_values("cramer",ascending=False,ignore_index=True)
+    # Rang des indicatrices centrées (intercept exclu), calculé sur leur matrice de Gram.
+    design=pd.get_dummies(c[eligibles].astype("category"),drop_first=True,dtype=float)
+    z=design.to_numpy()
+    gram=z.T@z-np.outer(z.sum(0),z.sum(0))/len(z)
+    rang=np.linalg.matrix_rank(gram,hermitian=True)
+    act=a[a.K>1]
+    out["dimension"]=pd.DataFrame([dict(candidates=len(a),multi=len(act),pentes=int(a.pentes.sum()),
+        admissibles_multi=int(act.admissible.sum()),pentes_admissibles=z.shape[1],rang=int(rang),
+        defauts=int(y.sum()),paires=len(paires),V_forts=int((paires.cramer>=.7).sum()),
+        forts_confirmes=int(((paires.cramer>=.7)&(paires.V_validation>=.7)).sum()),
+        IV_initiale_med=act.IV_initial.median(),IV_med=act.IV.median(),IV_valid_med=act.IV_valid.median())])
+    out["logits"]=diagnostic_logit(c,y,cv,yv)
+    return out
+
+
+def complements(i,out):
+    d=pd.read_pickle(OUT/f's{i}.pkl')
+    x,y=d['x'],d['y']
+    # Le contrôle porte sur les absences avant rattachement, sans modifier la règle.
+    lignes=[]
+    for v,r in d['rules'].items():
+        g=x[v].isna()
+        if g.any():
+            c=d['cl'][v]
+            j=int(c[g].iloc[0])
+            voisins=(~g)&(c==j)
+            n,m=int(g.sum()),int(voisins.sum())
+            a,b=int(y[g].sum()),int(y[voisins].sum())
+            p=stats.fisher_exact([[a,n-a],[b,m-b]])[1] if m else np.nan
+            lignes.append(dict(variable=v,classe=j,n_abs=n,d_abs=a,n_autres=m,d_autres=b,p_Fisher=p))
+        lib=pm.libelles(r)
+        a=out["apres"]
+        mask=a.variable==v
+        a.loc[mask,'valeurs']=a.loc[mask,'classe'].astype(int).map(lib)
+    out["absences"]=pd.DataFrame(lignes)
+    out["profils"]=pd.concat([distribution(x[v].fillna("NR"),y).assign(variable=v)
+                               for v in QUALI],ignore_index=True)
+    if i==4:
+        s=np.sign(x.acceleration_arr_3_6m.dropna())
+        out['variation']=distribution(s,y.loc[s.index]).assign(
+            dCor_signe=distance_correlation(s,y.loc[s.index]),
+            MI_signe=mutual_info_score(s,y.loc[s.index]))
+    return bilan_decoupage(i,d,out)
+
+
+def audit_classes(x, c, y, mois, cv, yv):
+    """Rejouer les décisions sur l'apprentissage seul et contrôler les classes produites."""
+    from discretisation import apprendre, PART_RARE
+    from perimetre import DATES_BRUTES
+
+    if (not x.columns.is_unique or not c.columns.is_unique or not cv.columns.is_unique
+            or set(x) != set(c) or set(x) != set(cv)
+            or not c.index.equals(y.index) or not cv.index.equals(yv.index)):
+        raise ValueError("Variables ou observations manquantes, dupliquées ou mal alignées")
+    parcours, codes, fusions = [], [], []
+    for v, a in x.items():
+        journal = []
+        regle = apprendre(a, y, mois, journal=journal)
+        if not pm.appliquer(a, regle).eq(c[v]).all() or not cv[v].isin(regle["numero"].values()).all():
+            raise ValueError(f"{v} : classes non conformes à la règle d'apprentissage")
+        for etape, ligne in enumerate(journal, 1):
+            fusions.append(dict(variable=v, etape=etape, **ligne))
+        taux = regle["taux_modalites"]
+        nature = "numérique" if taux is None else ("date" if v in DATES_BRUTES else "qualitative")
+        if taux is not None:
+            tab = y.groupby(a.astype(object), sort=False).agg(n="size", d="sum")
+            tab["traitement"] = np.where(tab.n < PART_RARE*len(y), "taux commun < 1 %", "taux propre")
+            tab["taux_ordre"] = 100*tab.index.map(taux).to_numpy()
+            tab = tab.rename_axis("modalite").reset_index()
+            tab["classe"] = pm.appliquer(tab.modalite, regle)
+            absents = a.isna()
+            # Les deux règles de repli figurent aussi si aucun NA n'a été observé.
+            inconnu = "<inédit>"
+            while inconnu in taux:
+                inconnu += "*"
+            na, autre = pm.appliquer(pd.Series([None, inconnu]), regle)
+            tab.loc[len(tab)] = ["(absence)", int(absents.sum()), y[absents].sum(),
+                                 "classe propre" if regle["manquant"]=="seule" else "rattachement",
+                                 np.nan, na]
+            tab.loc[len(tab)] = ["(inédit)", 0, 0, "taux global", 100*regle["taux_global"], autre]
+            tab["part"] = 100*tab.n/len(y)
+            tab["taux_observe"] = 100*tab.d/tab.n.replace(0, np.nan)
+            codes.append(tab.sort_values("classe", kind="stable").assign(variable=v))
+        tr = distribution(c[v], y)
+        va = distribution(cv[v], yv)
+        _, groupes = descriptif(a, y)
+        parcours.append(dict(variable=v, nature=nature, distinct=a.nunique(), absents=a.isna().sum(),
+                             fusions=len(journal), K=len(tr), IV_initial=distribution(groupes,y).iv.sum(),
+                             IV=tr.iv.sum(), IV_valid=va.iv.sum(), part_min=tr.part.min(),
+                             defauts_min=tr.d.min(), taux_min=tr.taux.min(), taux_max=tr.taux.max(),
+                             derniere_fusion=journal[-1]["motif"] if journal else "aucune"))
+    return dict(parcours=pd.DataFrame(parcours),
+                regroupements=pd.concat(codes, ignore_index=True) if codes else pd.DataFrame(),
+                fusions=pd.DataFrame(fusions))
+
+
+def classeur(*, recalcul=True):
+    from openpyxl.styles import PatternFill,Font
     from openpyxl.utils import get_column_letter
-    res={i:pd.read_pickle(OUT/f'res{i}.pkl') for i in range(1,5)}
-    (ROOT/'rapport/chapitre3').mkdir(parents=True,exist_ok=True)
-    with pd.ExcelWriter(ROOT/'rapport/chapitre3/diagnostics_avant_modelisation_v2.xlsx',engine='openpyxl') as wb:
-        doc=wb.book.create_sheet("Lecture")
-        guide=[
-          ("Chapitre 3", "Analyse descriptive et préparation des variables"),
-          ("Périmètre", "Première observation par client et par segment. Chaque ligne de résultats porte sur un groupe de clients."),
-          ("Données initiales", "Tirage d’apprentissage de 60 % dans chaque segment. La feuille brut précède la création des indicateurs."),
-          ("Classes", "S1, S2 et S4 v2 réunissent apprentissage et validation. Seul S3 conserve une validation distincte. Aucune ligne de test."),
-          ("brut / brut_classes", "Distribution des variables par segment et statistiques sur les groupes exploratoires. NR désigne une absence."),
-          ("solde_compare", "Quintiles de solde non nul et classe zéro dans chaque segment. Cette convention est propre à la figure 3.1."),
-          ("discret", "Toutes les variables préparées. Le champ modele repère les facteurs des régressions observées après sélection."),
-          ("discret_classes", "Classes avec leurs bornes, effectifs, défauts, intervalles de Wilson, poids et contributions à l’IV avant sélection."),
-          ("n, d, part, taux", "Effectif, défauts, part de population et fréquence du défaut. Les suffixes _v renvoient à la validation."),
-          ("bas, haut", "Bornes de l’intervalle de Wilson à 95 % sur le taux, à découpage fixé. La sélection des seuils ajoute de l’incertitude."),
-          ("absents, zero, dominante", "Part manquante sur tous les clients. Zéros et valeur dominante parmi les clients renseignés. Parts et taux en %."),
-          ("k, mind, minr, maxr", "Nombre de classes observées, minimum des nombres de défauts par classe, taux extrêmes en %."),
-          ("WoE, iv, IV, IVv", "Logarithme du rapport des parts de sains et de défaillants avec correction 0,5. iv est la contribution, IV leur somme et IVv la valeur en validation."),
-          ("spectre / contrib", "AFDM par segment sur toutes les variables à deux classes ou plus. Inerties et contributions exprimées en %."),
-          ("modalites / centres", "F1 à F4 sont les centres des modalités par axe standardisé. C1 à C4 mesurent les contributions. Le statut de défaut intervient après projection."),
-          ("liaisons", "V de Cramér sans correction de continuité pour chaque paire de variables à plusieurs classes."),
-          ("Feuilles restreintes", "AFDM recalculée sur les variables des régressions observées après sélection."),
-          ("S4", "Les variables sources et les indicateurs construits sont analysés ensemble, indépendamment du rang d’IV."),
-        ]
-        for row in guide: doc.append(row)
-        doc.column_dimensions['A'].width=33
-        doc.column_dimensions['B'].width=95
-        for line in doc:
-            doc.row_dimensions[line[0].row].height=37
-            for cell in line:
-                cell.alignment=Alignment(wrap_text=True,vertical='center',indent=1)
-                cell.font=Font(name='Calibri',size=11,bold=cell.column==1,color='193951')
-                cell.fill=PatternFill('solid',fgColor='EEF6F8' if cell.row%2==0 else 'FFFFFF')
-        for name in sorted(res[1]):
-            tab=pd.concat([d[name].assign(segment='S'+str(i)) for i,d in res.items()],ignore_index=True)
-            tab.insert(0,'Segment',tab.pop('segment'))
-            if 'variable' in tab: tab.insert(1,'Variable',tab.pop('variable'))
-            tab.to_excel(wb,sheet_name=name,index=False)
-            sheet=wb.sheets[name]
-            sheet.freeze_panes='C2'
-            sheet.auto_filter.ref=sheet.dimensions
-            for col in sheet.columns:
-                sheet.column_dimensions[get_column_letter(col[0].column)].width=min(65,max(14,max(len(str(k.value)) for k in col if not isinstance(k.value,float))+4))
-                for cell in col[1:]:
+    from openpyxl.formatting.rule import ColorScaleRule
+    dest=ROOT/'rapport/chapitre3/diagnostics_avant_modelisation_v2.xlsx'
+    with pd.ExcelWriter(dest,engine='openpyxl') as w:
+        notes=[
+            ("Périmètre","S1 et S2 désignent les personnes morales, S3 et S4 les personnes physiques. S2 et S4 ont un engagement. S4 utilise la version 2."),
+            ("Effectifs","Un client par segment, première observation, de janvier à avril 2021. Les classes sont apprises sur le train uniquement."),
+            ("parcours","Toutes les variables découpées. K inclut les absences si elles ont une classe propre. La dernière fusion explique les cas K = 1. Les IV initiales utilisent les groupes descriptifs."),
+            ("regroupements","Chaque code rejoint une classe. Taux observé et taux utilisé pour ordonner les modalités en %. Les codes rares partagent le taux des clients concernés. Les lignes absence et inédit précisent la règle de repli."),
+            ("fusions","Rangs avant chaque fusion, effectifs n et défauts d. NA désigne le rattachement des absences après échec du découpage avec classe séparée. Les regroupements préalables des codes rares et ex æquo précèdent ces étapes."),
+            ("bilan","Une ligne par variable. Les moments portent sur les valeurs renseignées. Les parts, absences et taux sont exprimés en %."),
+            ("avant / profils","Les groupes exploratoires isolent les absences (NR). Profils conserve les codes observés des quatre variables qualitatives comparées."),
+            ("Tests","V et chi² sur groupes exploratoires. H de Kruskal-Wallis, F et êta carré sur les valeurs numériques renseignées. Tests multiples sans correction."),
+            ("MI / KS","Information mutuelle en nats sur groupes exploratoires et distance entre fonctions de répartition des sains et des défaillants."),
+            ("apres","Classes communes au train et à la validation. n désigne les clients, d les défauts. Bas et haut donnent les limites de Wilson à 95 %."),
+            ("IV","Somme des contributions iv. Le WoE positif indique une surreprésentation des sains. Les fréquences conditionnelles sont lissées par ajout de 0,5."),
+            ("mois","Part et taux de défaut par classe et par cohorte. Le PSI compare chaque mois à la distribution du train complet."),
+            ("absences","Test exact de Fisher entre absents et autres clients de leur classe. Si n_autres vaut zéro, les absents sont isolés. Une petite p-valeur appelle un examen."),
+            ("Matrices","Pearson, Spearman et Kendall sur le panel commun. V de Cramér entre qualitatives puis entre classes finales. Les cellules vides sont indéfinies."),
+            ("Évolution des IV","Delta découpage = IV finale moins IV descriptive sur le train. Delta validation = IV de validation moins IV finale du train. Écart minimal en points. Écart 30 indique si tous les taux voisins progressent d’au moins 30 % en validation."),
+            ("V_initial / cramer / V_validation","V de Cramér des groupes descriptifs, puis des classes finales sur le train et sur la validation. Une classe unique rend la liaison indéfinie."),
+            ("rho_classes / rho_validation","Corrélations de Spearman entre classes ordonnées selon le risque du train. Les ex æquo reçoivent leur rang moyen."),
+            ("paires","Chaque paire de variables à plusieurs classes apparaît une fois. Delta V mesure le changement entre groupes descriptifs et classes finales sur le train."),
+            ("dimension","Pentes potentielles avec K moins une indicatrices par prédicteur. Rang du plan centré après règles d’admissibilité. Seuil descriptif des V forts de 0,70."),
+            ("sensibilite","Essai exploratoire en S2 après examen des résultats de validation. Deux versions du poids des débits avec le retard maximal, sans changer les règles officielles."),
+            ("logits","Logistiques exploratoires sur indicatrices ajustées sur le train. AUC et perte logarithmique en validation. IC de DeLong apparié sur le gain d’AUC face au retard seul."),
+            ("diagnostic","VIF par variable et spectre de l’ACP par rang de composante, deux diagnostics indépendants sur le panel standardisé."),
+            ("variation","S4 uniquement. Variation des retards entre deux trimestres, ramenée à son signe sur les cas renseignés."),
+            ("retraits","Colonnes techniques et motifs de retrait avant estimation. Les classes uniques et les associations fortes restent au bilan.")]
+        pd.DataFrame(notes,columns=['Rubrique','Lecture']).to_excel(w,sheet_name='Lecture',index=False)
+        for i in range(1,5):
+            chemin=OUT/f'complet{i}.pkl'
+            out=complements(i,pd.read_pickle(OUT/f'res{i}.pkl')) if recalcul else pd.read_pickle(chemin)
+            if i==2:
+                out["sensibilite"]=sensibilite_s2(pd.read_pickle(OUT/'s2.pkl'))
+            d = pd.read_pickle(OUT/f's{i}.pkl')
+            audit = audit_classes(d['x'], d['cl'], d['y'], d['mois'], *d['valid'])
+            for col in ["K","IV_initial","IV","IV_valid"]:
+                np.testing.assert_allclose(audit["parcours"][col], out["bilan"][col])
+            out = {**out, **audit}
+            pd.to_pickle(out,chemin)
+            for k,df in out.items():
+                if not isinstance(df.index,pd.RangeIndex):
+                    df=df.rename_axis("variable").reset_index()
+                if "variable" in df:
+                    df=df[["variable"]+[a for a in df if a!="variable"]]
+                nom=f"S{i}_{k}"
+                df.to_excel(w,sheet_name=nom,index=False)
+                ws=w.sheets[nom]
+                if k in ['cramer','qualitatives','spearman','kendall','pearson','V_initial','V_validation','rho_classes','rho_validation']:
+                    ws.conditional_formatting.add(f'B2:{get_column_letter(ws.max_column)}{ws.max_row}',
+                        ColorScaleRule(start_type='num',start_value=-1,start_color='DC763B',
+                                       mid_type='num',mid_value=0,mid_color='FFFFFF',
+                                       end_type='num',end_value=1,end_color='7091E0'))
+        for ws in w.sheets.values():
+            ws.freeze_panes='B2'
+            ws.auto_filter.ref=ws.dimensions
+            for cell in ws[1]:
+                cell.font=Font(color="FFFFFF",bold=True)
+                cell.fill=PatternFill("solid",fgColor="213F65")
+                ws.column_dimensions[cell.column_letter].width=max(16,len(str(cell.value))+3)
+            ws.column_dimensions['A'].width=39
+            if ws.title=="Lecture":
+                ws.column_dimensions['B'].width=155
+            elif ws.title.endswith(('_fusions','_parcours')):
+                ws.column_dimensions[get_column_letter(ws.max_column)].width=72
+            elif ws.title.endswith('_regroupements'):
+                ws.column_dimensions['B'].width=32
+                ws.column_dimensions['E'].width=24
+            elif ws.title.endswith('_paires'):
+                ws.column_dimensions['B'].width=39
+            elif ws.title.endswith('_logits'):
+                ws.column_dimensions['A'].width=56
+            elif ws.title.endswith('_apres'):
+                ws.column_dimensions[get_column_letter(ws.max_column)].width=54
+            for row in ws.iter_rows(min_row=2):
+                for cell in row:
+                    if cell.data_type=='f':
+                        cell.data_type='s'
                     if isinstance(cell.value,float):
-                        cell.number_format='#,##0' if col[0].value in ['n','d','n_v','d_v','mind','distinct'] else '#,##0.0000'
-                    if cell.column==1:
-                        cell.font=Font(bold=True,color={'S1':'2360A4','S2':'BF5121','S3':'008879','S4':'7751AD'}[cell.value])
-        for sh in wb.book.worksheets:
-            sh.sheet_view.showGridLines=False
-            sh.sheet_properties.pageSetUpPr.fitToPage=True
-            sh.page_setup.orientation='landscape'
-            sh.page_setup.fitToWidth=1
-            sh.page_setup.fitToHeight=0
-            sh.print_title_rows='1:1'
-            sh.row_dimensions[1].height=31
-            for cell in sh[1]:
-                cell.font=Font(name="Calibri",bold=True,color='FFFFFF')
-                cell.fill=PatternFill('solid',fgColor='183852')
-                cell.alignment=Alignment(vertical="center",horizontal='left',indent=1)
+                        cell.number_format='0.00E+00' if 0<abs(cell.value)<.0001 else '0.0000'
 
-if __name__=='__main__':
+
+if __name__=="__main__":
     for i in map(int,sys.argv[1:] or range(1,5)):
         analyse(i)
-    if not sys.argv[1:]: exporter()
+    if not sys.argv[1:]:
+        classeur()

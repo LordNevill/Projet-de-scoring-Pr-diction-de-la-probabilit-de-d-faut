@@ -1,17 +1,16 @@
-Chapitre 3 et annexe B
+Chapitre 3 et annexes B et C
 
-Le projet intégré Projet_scoring_chapitre_3.zip contient tous les chapitres, la bibliographie et les annexes A et B. Ouvrir main.tex puis compiler avec pdfLaTeX, Biber et deux nouvelles passes de pdfLaTeX.
+Projet_scoring_chapitre_3.zip contient le projet LaTeX complet issu de Projet_scoring_2.zip. Compiler main.tex avec pdfLaTeX, Biber puis deux passes de pdfLaTeX. Sur Overleaf, sélectionner main.tex comme document principal.
 
-Pour intégrer les seules sections nouvelles à une copie du projet muni du chapitre 1 et de l’annexe A, utiliser chapitre_3_a_copier.zip.
+L'archive chapitre_3_a_copier.zip contient les éléments à reprendre dans une autre copie du rapport. Sauvegarder l’ancienne annexe B si elle a évolué. Dans le projet fourni, les grilles sont reprises à l’identique dans annexes/annexe_c.tex et les diagnostics occupent annexes/annexe_b.tex. Les tableaux sont directement inclus dans les fichiers LaTeX.
 
-1. Remplacer chapitres/03_selection_variables.tex et copier annexes/annexe_b.tex. Les tableaux sont déjà inclus dans les deux fichiers.
-2. Copier les PDF v3_*.pdf dans figures/ et conserver s3_stabilite_classes.png.
-3. Dans main.tex, garder une seule commande \appendix et charger les annexes dans cet ordre.
+Copier chapitres/03_selection_variables.tex, annexes/annexe_b.tex, annexes/annexe_c.tex et les huit PDF du dossier figures. Dans main.tex, garder une seule commande d'annexes et charger les fichiers dans cet ordre.
 
 \appendix
 \input{annexes/annexe_a.tex}
 \input{annexes/annexe_b.tex}
+\input{annexes/annexe_c.tex}
 
-La citation pages2004 existe dans la bibliographie du projet avec annexe A. Les liens reposent sur les étiquettes chap:donnees, chap:traitement, chap:selection et chap:modelisation.
+L’archive complète contient aussi les précisions de périmètre dans l’introduction et les chapitres 1, 2 et 4. Utiliser cette version pour retrouver les renvois et la pagination du PDF fourni. Les fichiers isolés à la racine du projet initial sont inutilisés. Seules les versions des dossiers chapitres et annexes sont appelées.
 
-L’archive complète contient aussi des corrections de concordance dans l’introduction, la présentation des échantillons au chapitre 2 et la description des indicatrices et du WoE au chapitre 4. Le jeu à copier laisse ces fichiers intacts.
+Le classeur diagnostics_avant_modelisation_v2.xlsx accompagne le rapport. Il détaille les IV, les matrices d’association avant et après découpage, les classes sur les deux échantillons et les régressions exploratoires. L’essai de fusion de deux classes en S2 ne modifie pas les règles communes. Le calcul porte sur les quatre notebooks actifs, avec S4 en version 2. La sélection, les coefficients, les grilles et les performances historiques des chapitres suivants n'ont pas été réestimés avec ces nouvelles règles.
