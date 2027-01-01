@@ -164,7 +164,7 @@ En S4, nous soustrayons le retard maximal des mois 4 à 6 à celui des mois 1 à
 \section{Discrétisation et validation des classes}
 \label{sec:discretisation}
 \subsection{Une procédure commune aux quatre segments}
-Nous apprenons les regroupements sur les seuls clients d'apprentissage. Les mêmes règles s'appliquent ensuite à la validation et au test. Ce choix permet de mesurer la stabilité d'une coupure sur d'autres clients. Les quatre mois communs aux échantillons limitent toutefois la portée temporelle du contrôle.
+Nous discrétisons toutes les variables analysées, soit 434 mesures ou indicateurs numériques, 31 variables qualitatives et 10 dates brutes en comptant chaque segment séparément. Nous apprenons les regroupements sur les seuls clients d'apprentissage. Les mêmes règles s'appliquent ensuite à la validation et au test. Ce choix permet de mesurer la stabilité d'une coupure sur d'autres clients. Les quatre mois communs aux échantillons limitent toutefois la portée temporelle du contrôle.
 
 \paragraph{Découpage initial.} Les centiles fournissent une grille fine sans séparer deux valeurs égales. Jusqu'à cent valeurs distinctes, chacune forme un groupe initial. Zéro peut être isolé avant fusion. Le signe de la corrélation de Spearman oriente les valeurs numériques par risque croissant. Pour les codes, les modalités de moins de 1\,\% partagent un taux commun avant le classement par taux de défaut. Les absences sont examinées séparément.
 
@@ -178,12 +178,14 @@ Le contrôle porte sur les taux observés sur l'ensemble des cohortes, pondéré
 
 \paragraph{Valeurs absentes et nouvelles.} Une absence conserve son rang propre si le découpage reste admissible. Sinon, elle rejoint la classe de WoE le plus proche et les contrôles reprennent. Un code inédit reçoit le taux global d'apprentissage et une absence jamais observée rejoint la classe la plus risquée. Les intervalles extrêmes couvrent les nouvelles valeurs numériques. Le rattachement automatique demande aussi une vérification métier. Parmi les 112 cas de rattachement, 53 présentent un écart de défaut au seuil nominal de 5\,\% entre les absents et les autres clients de leur classe (annexe~\ref{sec:b-decoupe}).
 
-La procédure privilégie la stabilité au prix d'une perte possible d'information. La variation des retards de S4 passe ainsi d'une IV descriptive de 0,971 à zéro. Sa classe unique reste documentée, comme les autres cas de ce type.
+\paragraph{Regroupement des codes.} Les mêmes critères de fusion s'appliquent aux mesures et aux catégories. En S3, les 20 sections d'activité forment quatre classes. Leur IV passe de 0,534 à 0,484 et atteint 0,485 en validation. Cette stabilité globale masque une inversion des deux dernières classes (annexe~\ref{sec:b-codes}). Sur 31 variables qualitatives, 20 gardent plusieurs classes et 15 conservent leur ordre en validation.
+
+Une classe unique peut résulter de la faible fréquence d'une modalité très risquée. En S4, 42 des 134 clients ayant une interdiction professionnelle sont en défaut. Leur groupe pèse 0,77\,\% de l'apprentissage. Le seuil de 5\,\% impose la fusion et l'IV passe de 0,166 à zéro. Le classeur précise pour chaque variable le motif de la dernière fusion.
 
 \clearpage
 
 \subsection{Quelles classes conservent leur pouvoir discriminant ?}
-Sur 475 couples segment--variable, 330 distinguent au moins deux classes. Avec les coupures figées, 292 conservent un ordre strict des taux en validation. Pour 219 d'entre eux, chaque hausse atteint aussi 30\,\%. Les 73 autres restent ordonnés avec au moins un écart plus faible. Les 38 derniers présentent une égalité ou une inversion. Les 145 variables réduites à une classe ne peuvent plus différencier les clients dans cette représentation.
+Sur 475 couples segment--variable, 330 distinguent au moins deux classes. Avec les coupures figées, 292 conservent un ordre strict des taux en validation. Pour 218 d'entre eux, chaque hausse atteint aussi 30\,\%. Les 74 autres restent ordonnés avec au moins un écart plus faible. Les 38 derniers présentent une égalité ou une inversion. Les 145 variables réduites à une classe ne peuvent plus différencier les clients dans cette représentation.
 
 \begin{figure}[!ht]
 \centering

@@ -47,6 +47,8 @@ Le premier script réutilise les cellules de préparation des notebooks 01, 02, 
 
 Le [moteur commun](src/discretisation.py) apprend les classes sur le premier mois de chaque client du train. Le contrôle en validation précède la modélisation. Les 475 couples segment-variable comprennent 145 découpages à classe unique. Les absences rattachées à une classe font l’objet d’un test de Fisher descriptif dans le classeur.
 
+Les feuilles `S1_parcours` à `S4_parcours` recensent les 434 mesures ou indicateurs numériques, les 31 variables qualitatives et les 10 dates, en comptant chaque segment séparément. Pour les codes, les feuilles `regroupements` donnent les modalités, leur fréquence, le taux de classement et la classe finale. Les feuilles `fusions` précisent le motif de chaque fusion. Pour 131 des 145 découpages à classe unique, le dernier regroupement implique un groupe de moins de 5 % des clients. Les codes de profession sont qualitatifs en S3 et S4 et restent réservés aux contrôles.
+
 Le classeur compare les IV initiales et finales, les V de Cramér et les corrélations de Spearman des classes sur les deux échantillons. Les feuilles Paires couvrent les 15 276 paires de variables à plusieurs classes. Les feuilles Logits décrivent les régressions exploratoires qui mesurent le gain apporté par la fréquence des retards ou le poids des débits. L’essai de fusion en S2 intervient après examen de la validation et ne remplace aucune règle.
 
 Les scripts produisent les agrégats, le classeur et huit figures. Le texte et les tableaux sont intégrés aux sources LaTeX et doivent être actualisés si les données changent. Les éléments de l’édition précédente sont conservés dans le sous-dossier historique.

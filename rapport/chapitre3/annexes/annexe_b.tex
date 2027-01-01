@@ -16,7 +16,7 @@ Le chapitre~\ref{chap:selection} présente les résultats principaux. S1 et S2 r
 S1 & 40 & 0,446 & 0,413 & 0,339 & 29\\
 S2 & 75 & 0,552 & 0,640 & 0,620 & 54\\
 S3 & 91 & 0,432 & 0,348 & 0,369 & 60\\
-S4 & 124 & 0,562 & 0,568 & 0,533 & 76\\
+S4 & 124 & 0,562 & 0,568 & 0,533 & 75\\
 \bottomrule
 \end{tabular*}
 \notetab{La dernière colonne compte les variables dont tous les taux de défaut voisins progressent d'au moins 30\,\% en validation. Les 145 variables à classe unique restent dans les fiches détaillées.}
@@ -377,6 +377,56 @@ Le poids des débits améliore l'AUC dans les quatre segments. Les modèles corr
 
 \clearpage
 
+\subsection{Regroupement des variables qualitatives}
+\label{sec:b-codes}
+Pour une variable nominale, nous estimons le taux de défaut de chaque code sur l'apprentissage. Les codes qui représentent chacun moins de 1\,\% des clients partagent le taux calculé sur leur ensemble. Nous classons les modalités par risque, puis appliquons les mêmes contrôles de taille, de défauts, d'écart et de stabilité qu'aux intervalles numériques.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Couverture du découpage et validation des regroupements}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{Variables traitées} & \multicolumn{3}{c}{Qualitatives seules}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-8}
+& Numériques & Dates & Qualitatives & Total & \(K>1\) & Ordre & Écart 30\,\%\\
+\midrule
+S1 & 58 & 2 & 6 & 66 & 4 & 4 & 1\\
+S2 & 106 & 3 & 6 & 115 & 3 & 2 & 1\\
+S3 & 104 & 2 & 10 & 116 & 7 & 5 & 3\\
+S4 & 166 & 3 & 9 & 178 & 6 & 4 & 2\\
+\midrule
+Total & 434 & 10 & 31 & 475 & 20 & 15 & 7\\
+\bottomrule
+\end{tabular*}
+\notetab{Les dates brutes sont regroupées comme des codes et comptées à part. Les indicateurs 0/1 figurent parmi les numériques. Les deux dernières colonnes comptent les découpages dont les taux restent strictement croissants en validation, puis ceux qui conservent aussi l'écart minimal.}
+\source
+\end{table}
+
+\begin{table}[!ht]
+\centering\small
+\caption{Passage des vingt sections NAF aux quatre classes de S3}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrr@{}}
+\toprule
+Classe & Sections & Clients appr. & Défauts & Taux appr. & Défauts val. & Taux val.\\
+\midrule
+1 & M, P, Q & 13\,298 & 56 & 0,42\,\% & 17 & 0,39\,\%\\
+2 & C, J, K, S & 2\,323 & 23 & 0,99\,\% & 11 & 1,46\,\%\\
+3 & A, F, G, L, N, R & 6\,317 & 108 & 1,71\,\% & 37 & 1,72\,\%\\
+4 & D, E, H, I, O, T, U et NR & 1\,435 & 35 & 2,44\,\% & 7 & 1,48\,\%\\
+\bottomrule
+\end{tabular*}
+\notetab{Les 62 absences (NR) comptent un défaut en apprentissage. Elles rejoignent la classe 4. En validation, cette classe compte 474 clients.}
+\source
+\end{table}
+
+Les classes 3 et 4 s'inversent en validation. Avec sept défauts dans la dernière classe, l'écart est fragile. Le V de Cramér entre section et division passe de 0,805 à 0,845 après fusion et atteint 0,855 en validation. La division garde son ordre avec trois classes. Nous proposons de la tester en priorité et de mesurer le gain de la section avant de cumuler les deux.
+
+\paragraph{Profession en S4.} Les 57 codes, dont 39 rares, donnent cinq groupes. Les taux de validation vont de 1,36 à 8,96\,\%. L'IV passe de 0,518 à 0,513 puis à 0,387 en validation. La profession reste réservée aux contrôles. Le lien avec la division d'activité (V de 0,600 en validation) mérite un suivi si celle-ci entre au modèle.
+
+\paragraph{Quand le contraste disparaît.} Pour 131 des 145 découpages à classe unique, un groupe pèse moins de 5\,\% à la dernière fusion. Dans 13 autres cas, la progression est inférieure à 30\,\%. Dans le dernier, un groupe compte moins de dix défauts. En S4, le code 0002 de \varname{CODITDBDF_PRO} représente 134 clients sur 17\,332. Malgré 42 défauts (31,34\,\%), son poids de 0,77\,\% impose la fusion avec le code 0000. L'IV descriptive de 0,166 tombe à zéro.
+
+\clearpage
+
 \section{Fiches statistiques par segment}
 \label{sec:b-discret}
 \subsection*{Lecture des tableaux}
@@ -385,6 +435,8 @@ Les tableaux suivants reprennent chaque variable des quatre segments dans l'ordr
 Le V initial et l'IV initiale utilisent les groupes descriptifs définis en début d'annexe. Le V mesure une association avec la cible binaire. Les colonnes finales donnent le nombre de classes \(K\), les taux extrêmes observés en pourcentage, puis les IV d'apprentissage et de validation. Un tiret correspond à une statistique indéfinie. Une IV nulle à une classe indique une perte de contraste lors des regroupements.
 
 \subsection*{Compléments numériques}
+Les feuilles Parcours donnent le nombre de valeurs et de classes pour chaque variable. Regroupements relie chaque code à sa classe et précise le traitement des absences et des codes inédits. Fusions décrit les groupes réunis et le critère à l'origine de chaque décision.
+
 Le classeur \varname{diagnostics_avant_modelisation_v2.xlsx} complète les tableaux. Pour chaque segment, les feuilles Bilan et Avant donnent les moments, les quantiles, les fréquences et les indicateurs de liaison initiaux. Pour les mesures numériques, les comparaisons entre défaillants et non-défaillants portent sur les valeurs renseignées. Les tests de Kruskal--Wallis s'appuient sur les rangs et l'analyse de variance compare les moyennes. Les tests du \(\chi^2\) sont à interpréter avec précaution en présence de petits effectifs théoriques.
 
 Les feuilles Après et Mois détaillent les bornes ou listes de modalités, les effectifs, les défauts, les poids d'évidence et les contributions à l'IV, ainsi que l'évolution des parts et des taux de chaque classe. Les intervalles de Wilson à 95\,\% accompagnent les fréquences observées. Les feuilles Absences et Retraits permettent de retrouver les rattachements et les motifs de retrait. Les matrices de V couvrent également les paires de variables discrétisées.
@@ -858,6 +910,7 @@ Variable & NR & Dom. & V init. & IV init. & \(K\) & Min. & Max. & IV & IV val.\\
 \texttt{CRTAD\_AG\_SOLDE\_T2} & 0,0 & 15,1 & 0,133 & 0,536 & 4 & 1,23 & 7,00 & 0,557 & 0,494\\
 \texttt{choc\_activite} & 9,9 & 96,3 & 0,180 & 0,536 & 2 & 2,43 & 13,53 & 0,534 & 0,535\\
 \texttt{NBJ\_ARR\_SS\_max\_Mm25\_Mm36} & 15,0 & 85,5 & 0,160 & 0,564 & 2 & 1,90 & 7,87 & 0,517 & 0,460\\
+\texttt{CODACVPRO\_modif} & 0,0 & 12,9 & 0,126 & 0,518 & 5 & 0,91 & 8,67 & 0,513 & 0,387\\
 \texttt{naf\_division} & 0,2 & 46,8 & 0,131 & 0,526 & 4 & 1,31 & 8,28 & 0,509 & 0,386\\
 \texttt{NBJ\_ARR\_SS\_max\_Mm13\_Mm18} & 8,0 & 88,9 & 0,181 & 0,566 & 3 & 2,37 & 14,44 & 0,502 & 0,434\\
 \texttt{CRTAD\_AG\_SOLDE\_T3} & 0,0 & 15,6 & 0,123 & 0,464 & 4 & 1,28 & 6,32 & 0,494 & 0,409\\
@@ -887,7 +940,6 @@ Variable & NR & Dom. & V init. & IV init. & \(K\) & Min. & Max. & IV & IV val.\\
 \texttt{SOLDE\_PENTE\_5T} & 0,0 & 13,5 & 0,089 & 0,258 & 4 & 1,12 & 4,51 & 0,219 & 0,084\\
 \texttt{SOLDE\_PENTE\_4T} & 0,0 & 13,6 & 0,085 & 0,229 & 4 & 0,87 & 4,40 & 0,209 & 0,117\\
 \texttt{CRTAD\_AG\_NBJDE\_BB} & 0,0 & 47,6 & 0,096 & 0,279 & 3 & 2,57 & 6,99 & 0,206 & 0,263\\
-\texttt{CODACVPRO\_modif} & 0,0 & 12,9 & 0,097 & 0,335 & 3 & 2,40 & 7,15 & 0,204 & 0,131\\
 \texttt{SOLDE\_EVOLUTION\_T\_vs\_T1} & 14,5 & 0,5 & 0,091 & 0,231 & 2 & 2,57 & 6,20 & 0,190 & 0,193\\
 \texttt{AGE\_PP\_EN\_MOIS} & 0,0 & 11,7 & 0,084 & 0,178 & 4 & 2,35 & 7,43 & 0,187 & 0,074\\
 \texttt{CRTAD\_IND\_0015} & 0,0 & 58,3 & 0,091 & 0,190 & 2 & 2,78 & 7,24 & 0,185 & 0,222\\

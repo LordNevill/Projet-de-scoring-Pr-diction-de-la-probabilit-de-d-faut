@@ -62,6 +62,46 @@ class TestPreparation(unittest.TestCase):
         with self.assertRaises(ValueError):
             apprendre(x,y.iloc[::-1],m)
 
+    def test_codes_profession_non_ordonnes(self):
+        import functions_pm as pm
+        from discretisation import apprendre
+        # L'ordre arithmétique 10, 20, 30, 40 n'a pas de sens pour une profession.
+        n = 1600
+        base = pd.DataFrame({pm.DATE: 202101, "CODNAF2": "01",
+                             "CODACVPRO_modif": np.tile(np.repeat([10.,20.,30.,40.],100),4),
+                             **{nom: None for nom in ("DATE_DERNIER_DFO","DATE_SAIN","DATE_PREMIER_ARR")}})
+        x = pm.preparer(base)["CODACVPRO_modif"]
+        m = pd.Series(np.repeat(np.arange(4),400))
+        y = pd.Series((np.arange(n)%100 < np.tile(np.repeat([5,40,6,20],100),4)).astype(int))
+        journal = []
+        r = apprendre(x,y,m,journal=journal)
+        self.assertEqual(set(r["taux_modalites"]), {"10","20","30","40"})
+        self.assertEqual(pm.appliquer(x,r).iloc[0:400:100].tolist(), [1,3,1,2])
+        self.assertEqual(journal[-1]["motif"], "progression < 30 %")
+        # Une mesure déjà ordonnée par niveau de risque doit subir la même fusion.
+        z = x.map({"10":1,"30":2,"40":3,"20":4})
+        pd.testing.assert_series_equal(pm.appliquer(x,r),pm.appliquer(z,apprendre(z,y,m)))
+
+    def test_audit_regroupement_et_perimetre(self):
+        import functions_pm as pm
+        from discretisation import apprendre
+        from analyses_chapitre3 import audit_classes
+        x = pd.DataFrame({"code":["A"]*970 + ["B"]*20 + ["C"]*3 + ["D"]*4 + [None]*3})
+        y = pd.Series(([1]*10+[0]*87)*10 + [1]*10+[0]*10 + [1]*3+[0]*7)
+        mois = pd.Series(1,index=x.index)
+        r = apprendre(x.code,y,mois)
+        c = pm.classer(x,{"code":r})
+        audit = audit_classes(x,c,y,mois,c,y)
+        codes = audit["regroupements"].set_index("modalite")
+        self.assertEqual(codes.n.sum(),len(y))
+        self.assertEqual(codes.d.sum(),y.sum())
+        self.assertAlmostEqual(codes.loc["C","taux_ordre"],300/7)
+        self.assertEqual(codes.loc["C","taux_ordre"],codes.loc["D","taux_ordre"])
+        self.assertEqual(audit["parcours"].iloc[0].K,1)
+        self.assertIn("part < 5 %",audit["fusions"].iloc[-1].motif)
+        with self.assertRaises(ValueError):
+            audit_classes(x,c,y,mois,c.drop(columns="code"),y)
+
     def test_dependances(self):
         from analyses_chapitre3 import matrice_v,distance_correlation
         x=pd.Series([1,1,2,2,3,3])
