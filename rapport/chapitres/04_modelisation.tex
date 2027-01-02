@@ -1,0 +1,139 @@
+%==============================================================================
+% CHAPITRE 4 — MODÉLISATION (quatre segments à la fois)
+%==============================================================================
+\chapter{Modélisation}
+\label{chap:modelisation}
+
+%------------------------------------------------------------------------------
+\section{Démarche}
+
+Nous estimons la probabilité de défaut à douze mois avec un modèle lisible, puis nous vérifions ce que cette lisibilité coûte.
+
+\paragraph{Régression logistique.} Les variables, mises en classes au chapitre~\ref{chap:selection}, sont proposées au modèle par IV décroissante. Chaque variable retenue entre sous forme d'indicatrices, et la classe la moins risquée sert de référence. La probabilité de défaut $p_i$ du client $i$ vérifie :
+\[
+\ln\frac{p_i}{1-p_i} = \beta_0 + \sum_{j}\sum_{k\geq 2} \beta_{jk}\,\mathbf{1}\{x_{ij} \in \text{classe } k\}
+\]
+où $\exp(\beta_{jk})$ est l'odds ratio de la classe $k$ de la variable $j$ par rapport à sa classe de référence.
+
+\paragraph{Sélection en S1, S2 et S4.} Une variable est gardée si elle remplit trois conditions : son apport est significatif à 5\,\% (test du rapport de vraisemblance), tous les coefficients du modèle restent significatifs et croissants avec la classe, au besoin après fusion de classes, et le Gini gagne au moins 0,5 point. Nous faisons une exception pour garder une trace des défauts passés : la première variable d'historique de défaut qui remplit les deux premières conditions est retenue, même si son gain est plus faible (0,29 point en S1, 0,26 en S2 et 0,22 en S4). En S4, un contrôle final retire trois variables devenues presque inutiles, dont le retrait coûte à chaque fois moins de 0,5 point. À l'inverse, \varname{retard_max_48m} y est refusée malgré un gain de 3,55 points : avec elle, le solde créditeur ne remplit plus la deuxième condition, même après trois fusions de classes. Nous préférons un modèle entièrement cohérent à un Gini plus élevé.
+
+\paragraph{Modèle concurrent.} Un \textit{gradient boosting} (XGBoost en S3) combine des arbres de décision construits l'un après l'autre. Il reçoit beaucoup plus de variables, sans mise en classes. Son réglage est choisi sur la validation.
+
+\paragraph{Comparaison.} Nous comparons le Gini de validation des deux modèles, puis nous choisissons selon la performance et la lisibilité. Le test et l'OOT n'interviennent pas dans ce choix.
+
+\paragraph{Différences entre segments.} Les coefficients finaux sont estimés sur l'apprentissage en S3, et sur le développement (apprentissage et validation réunis) en S1, S2 et S4. Dans ces trois segments, les classes et la liste des variables ont aussi été fixées en voyant la validation : elle n'est pas un juge indépendant de la régression.
+
+%------------------------------------------------------------------------------
+\section{Régression logistique}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Odds ratios des régressions logistiques, par classe de risque croissant}
+\label{tab:odds-ratios}
+\begin{tabular}{@{}llrrrrrr@{}}
+\toprule
+ & & \multicolumn{6}{c}{Classe} \\
+\cmidrule(l){3-8}
+Segment & Variable & 2 & 3 & 4 & 5 & 6 & 7 \\
+\midrule
+S1 & \varname{solde_DAV_moyen} & 2,15 & 2,62 & 3,91 & 5,06 & 11,36 & -- \\
+   & \varname{CODETAJUR} & 2,72 & 4,41 & 5,60 & 6,66 & -- & -- \\
+   & \varname{naf_division} & 1,39 & 1,48 & 1,61 & 2,25 & 2,77 & -- \\
+   & \varname{mois_depuis_DATE_DERNIER_DFO} & 2,52 & -- & -- & -- & -- & -- \\
+   & \varname{poids_debits} & 2,16 & -- & -- & -- & -- & -- \\
+   & \varname{anciennete_jour_sain_M0} & 1,30 & 1,82 & 1,87 & -- & -- & -- \\
+   & \varname{tresorerie_en_mois_ca} & 1,70 & -- & -- & -- & -- & -- \\
+   & \varname{retard_max_48m} & 1,65 & -- & -- & -- & -- & -- \\
+\midrule
+S2 & \varname{solde_DAV_moyen} & 2,40 & 3,66 & 8,39 & 12,56 & 19,37 & 32,18 \\
+   & \varname{part_court_terme} & 3,22 & 4,44 & -- & -- & -- & -- \\
+   & \varname{CODETAJUR} & 2,55 & 3,54 & -- & -- & -- & -- \\
+   & \varname{retard_max_12m} & 1,36 & 2,87 & -- & -- & -- & -- \\
+   & \varname{decouvert_en_mois_ca} & 2,59 & -- & -- & -- & -- & -- \\
+   & \varname{CRTOC_AG_NBJDEB_IND_0015} & 1,31 & 1,61 & 1,66 & 2,34 & -- & -- \\
+   & \varname{mois_depuis_DATE_DERNIER_DFO} & 2,02 & -- & -- & -- & -- & -- \\
+\midrule
+S3 & \varname{NB_CCT_PRO} & 13,06 & -- & -- & -- & -- & -- \\
+   & \varname{solde_DAV_moyen} & 2,20 & 2,41 & 5,03 & 7,36 & -- & -- \\
+   & \varname{MINSOLDE_PAR} & 1,84 & 2,14 & 3,51 & -- & -- & -- \\
+   & \varname{retard_max_48m} & 2,24 & 2,34 & 3,19 & -- & -- & -- \\
+   & \varname{naf_section} & 1,89 & 2,50 & -- & -- & -- & -- \\
+   & \varname{CRTAE_AG_SLDEPA} & 1,83 & 2,46 & -- & -- & -- & -- \\
+\midrule
+S4 & \varname{solde_crediteur} & 2,81 & 7,06 & 14,84 & -- & -- & -- \\
+   & \varname{ARR_GDT} & 3,81 & -- & -- & -- & -- & -- \\
+   & \varname{ANCIENNETE_modif} & 1,67 & 2,53 & -- & -- & -- & -- \\
+   & \varname{part_court_terme} & 2,45 & -- & -- & -- & -- & -- \\
+   & \varname{CODETAJUR} & 1,77 & -- & -- & -- & -- & -- \\
+   & \varname{defaut_48m} & 1,76 & -- & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\source
+\notetab{la classe 1, la moins risquée, est la référence (odds ratio de 1). Un odds ratio de 2 signifie que la cote de défaut est deux fois plus élevée que dans la référence, les autres variables étant fixées. Les bornes des classes figurent en annexe~\ref{chap:annexe-grilles}.}
+\end{table}
+
+\paragraph{Résultats.} Tous les coefficients sont significatifs à 5\,\% et augmentent avec la classe (tableau~\ref{tab:odds-ratios}). Trois constats ressortent.
+\begin{itemize}
+  \item \textbf{Le solde domine partout}, mis à part \varname{NB_CCT_PRO} en S3, dont l'estimation est trop imprécise. Entre ses classes extrêmes, la cote est multipliée par 7 en S3, 11 en S1, 15 en S4 et 32 en S2. Ces classes n'ont pas la même taille partout : l'écart ne prouve pas que l'engagement renforce l'effet du solde.
+  \item \textbf{La forme juridique pèse surtout en S1.} Elle y multiplie la cote par 6,7 au plus, contre 3,5 en S2 et 1,8 en S4.
+  \item \textbf{Un défaut passé augmente le risque.} Il multiplie la cote par 2,5 en S1, 2,0 en S2 et 1,8 en S4.
+\end{itemize}
+
+\paragraph{Points fragiles.} Certaines estimations sont moins sûres que les autres.
+\begin{itemize}
+  \item \textbf{Crédit court terme en S3.} L'intervalle de confiance à 95\,\% de \varname{NB_CCT_PRO} va de 1,8 à 93,7, car la classe de référence ne contient qu'un défaut.
+  \item \textbf{Solde en S2.} L'intervalle de la dernière classe va de 17,7 à 58,6, car la référence ne compte que 11 défauts.
+  \item \textbf{Classes proches du seuil.} Elles concernent l'ancienneté dans le sain et le secteur en S1, \varname{MINSOLDE_PAR} et \varname{CRTAE_AG_SLDEPA} en S3 ($p$ entre 0,035 et 0,047).
+  \item \textbf{Découvert en S2.} La classe risquée de \varname{decouvert_en_mois_ca} ne contient que des clients sans mouvement d'affaires moyen : elle signale l'absence d'activité, et non l'ampleur du découvert.
+  \item \textbf{Ordre des classes.} Nous réestimons chaque modèle sur l'apprentissage seul, puis sur la validation seule. L'ordre tient en S4. En S1, il change pour le secteur dans les deux cas, et pour l'ancienneté dans le sain et la forme juridique sur la validation. En S2, il tient sur l'apprentissage, mais la classe 2 du solde devient moins risquée que la référence sur la validation (coefficient de $-1{,}06$, contre $+1{,}27$ sur l'apprentissage), sans doute parce que la référence compte très peu de défauts.
+\end{itemize}
+
+%------------------------------------------------------------------------------
+\section{Modèle concurrent}
+
+\paragraph{Réglage.} En S1, S2 et S4, l'algorithme regroupe d'abord les valeurs de chaque variable en intervalles. Nous comparons six réglages en S3 et douze dans les autres segments. Le meilleur retient 45 arbres de 8 feuilles en S1, 144 arbres de 16 feuilles en S2, 177 arbres de profondeur 4 en S3 et 65 arbres de 31 feuilles en S4. Une version monotone, où l'effet de chaque variable quantitative garde le même sens, ne coûte rien en validation en S1 et en S4, et 0,3 point de Gini en S2.
+
+\paragraph{Importance des variables.} En S1, S2 et S4, elle est mesurée par permutation : les valeurs d'une variable sont mélangées entre les clients, et la perte d'AUC indique ce que le modèle lui devait. En S3, elle est mesurée par les valeurs SHAP, c'est-à-dire la contribution moyenne, en valeur absolue, de la variable à la prédiction.
+
+\begin{figure}[htbp]
+\centering
+\caption{Cinq variables les plus importantes du modèle concurrent, par segment (validation)}
+\label{fig:importances}
+\includegraphics[width=\textwidth]{figures/ch4_importances.pdf}
+\source
+\notetab{barre pleine et nom en gras : variable présente dans la régression ; barre grise hachurée : variable absente. La mesure de S3 n'est pas la même que celle des autres segments : seuls les rangs se lisent d'un panneau à l'autre.}
+\end{figure}
+
+Le solde est premier dans les quatre segments (figure~\ref{fig:importances}). Parmi les cinq premières variables du concurrent, la régression en contient cinq en S1, trois en S2, deux en S3 et deux en S4. Le concurrent ajoute surtout le secteur en S2 et en S4, et l'historique des retards en S4.
+
+%------------------------------------------------------------------------------
+\section{Choix du modèle}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Gini de la régression logistique et du modèle concurrent}
+\label{tab:comparaison-modeles}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Segment & Modèle & Variables & Estimation & Validation & Écart en validation \\
+\midrule
+S1 & Régression logistique & 8 & 0,703 & 0,701 & \\
+   & \textit{Gradient boosting} & 47 & 0,766 & 0,686 & $-1{,}5$ \\
+\midrule
+S2 & Régression logistique & 7 & 0,841 & 0,844 & \\
+   & \textit{Gradient boosting} & 47 & 0,906 & 0,877 & $+3{,}3$ \\
+\midrule
+S3 & Régression logistique & 6 & 0,735 & 0,682 & \\
+   & XGBoost & 96 & 0,956 & 0,780 & $+9{,}8$ \\
+\midrule
+S4 & Régression logistique & 6 & 0,764 & 0,770 & \\
+   & \textit{Gradient boosting} & 94 & 0,918 & 0,826 & $+5{,}6$ \\
+\bottomrule
+\end{tabular}
+\source
+\notetab{« Estimation » désigne l'apprentissage en S3 et le développement en S1, S2 et S4. Dans ces trois segments, le concurrent n'est appris que sur l'apprentissage : sa valeur d'estimation inclut donc la validation et masque une partie du surapprentissage. Écart : concurrent moins régression, en points de Gini. En validation, les deux modèles sont estimés sur l'apprentissage seul.}
+\end{table}
+
+\paragraph{Performance.} Le modèle concurrent n'apporte rien en S1, un gain modéré en S2 et un gain net en S3 et en S4 (tableau~\ref{tab:comparaison-modeles}). Ce gain vient surtout des variables supplémentaires. En S3, avec les six variables de la régression, XGBoost n'atteint que 0,713, soit 3 points de plus qu'elle. En S4, une régression sur 32 variables atteint 0,815, mais 7 de ses coefficients ont un signe contraire à la logique métier. Ce gain reste à nuancer, car le concurrent surapprend nettement : sur son propre apprentissage, son Gini atteint 0,956 en S3 et 0,948 en S4, contre 0,780 et 0,826 en validation. En S3, la validation ne compte en outre que 72 défauts.
+
+\paragraph{Décision.} La régression logistique est retenue dans les quatre segments, pour sa lisibilité et la cohérence de ses effets. En S4, nous assumons un vrai sacrifice : près de 6 points de Gini. Le chapitre~\ref{chap:validation} reprend la comparaison sur le test et sur l'OOT.

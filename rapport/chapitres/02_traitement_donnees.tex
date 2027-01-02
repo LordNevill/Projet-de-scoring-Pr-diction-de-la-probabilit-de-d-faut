@@ -1,0 +1,116 @@
+%==============================================================================
+% CHAPITRE 2 — TRAITEMENT DES DONNÉES (quatre segments à la fois)
+%==============================================================================
+\chapter{Traitement des données}
+\label{chap:traitement}
+
+%------------------------------------------------------------------------------
+\section{Découpage des échantillons}
+
+Environ 42\,\% des clients sont observés sur plusieurs mois, avec des lignes presque identiques et des fenêtres de défaut qui se recouvrent. Un tirage par ligne les placerait des deux côtés : le découpage est donc fait par client.
+
+Dans les quatre segments, les clients sont tirés au hasard et répartis à 60/20/20 entre apprentissage, validation et test. Le tirage est stratifié sur le défaut du client et, en S1 et S2, sur son premier mois d'observation. L'apprentissage et la validation ne gardent que la ligne la plus ancienne de chaque client. Le test reçoit toutes les lignes des clients tirés pour lui, dits « jamais vus », et les lignes suivantes des autres clients.
+
+Les règles de ce chapitre sont fixées sur l'apprentissage.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Composition des échantillons par segment}
+\label{tab:decoupage}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{Apprentissage} & \multicolumn{2}{c}{Validation} & \multicolumn{2}{c}{Test} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Segment & Obs. & Défaut & Obs. & Défaut & Obs. & Défaut \\
+\midrule
+S1 -- PM sans engagement & 72\,215 & 1,16\,\% & 24\,072 & 1,18\,\% & 87\,914 & 1,01\,\% \\
+S2 -- PM avec engagement & 50\,457 & 4,11\,\% & 16\,819 & 4,14\,\% & 61\,608 & 3,68\,\% \\
+S3 -- PP sans engagement & 23\,373 & 0,95\,\% & 7\,792 & 0,92\,\% & 28\,272 & 0,83\,\% \\
+S4 -- PP avec engagement & 17\,332 & 3,53\,\% & 5\,778 & 3,51\,\% & 20\,729 & 3,06\,\% \\
+\bottomrule
+\end{tabular}
+\source
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Composition temporelle.} À partir de février, l'apprentissage ne reçoit que des clients nouveaux, en général plus risqués. En S4, son taux de défaut passe de 2,98\,\% en janvier à 4,38\,\% en avril. Ce changement de composition n'explique toutefois qu'une partie de la hausse : environ 40\,\% de l'écart entre janvier et les trois mois suivants, mesuré sur le développement (apprentissage et validation réunis). Le reste est une hausse du risque à profil égal.
+  \item \textbf{Recouvrement.} Environ 42\,\% des clients du développement figurent aussi dans le test, à un mois ultérieur. Les résultats sur le test seront donc optimistes (chapitre~\ref{chap:validation}).
+  \item \textbf{Exceptions au défaut.} Les 127 observations de S4 à plus de 90 jours d'arriéré restent dans la population à noter, choix validé avec l'encadrant ; S3 n'en compte aucune.
+\end{itemize}
+
+%------------------------------------------------------------------------------
+\section{Préparation et retrait de variables}
+
+Les dates sont converties en durées (mois écoulés avant l'observation, aucune n'étant postérieure), le code NAF est ramené à sa division (422 modalités ramenées à 78 en S3, 85 divisions en S1) et les codes stockés en numérique sont traités comme qualitatifs. Sont retirés les identifiants, la cible, les variables de segmentation et les variables inutilisables (tableau~\ref{tab:retraits}). Les variables vides correspondent à des sources non alimentées (périmètre \varname{_PAR}, famille \varname{CRTAD_*} pour les PM) ; les constantes, à des produits non détenus par construction (encours et crédits en S1 et S3, produits réservés aux particuliers en S2) ou aux arriérés à date dans les segments sains.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Variables retirées et variables restantes par segment}
+\label{tab:retraits}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Segment & Constantes & dont vides & Quasi constantes & Copies & Autres & Restantes \\
+\midrule
+S1 & 107 & 17 & -- & 0 & 0 & 54 \\
+S2 & 64 & 16 & -- & 0 & 0 & 97 \\
+S3 & 62 & 3 & 2 & 1 & 0 & 95 \\
+S4 & 14 & 2 & 13 & 0 & 21 & 112 \\
+\bottomrule
+\end{tabular}
+\source
+\notetab{le décompte part de 161 variables en S1 et S2 et de 160 en S3 et S4, une fois retirés les identifiants, la cible et les variables de segmentation. Une variable vide est comptée parmi les constantes. « -- » : aucun seuil de quasi-constance n'est appliqué. En S4, une variable est quasi constante si une même valeur couvre au moins 99,9\,\% des observations. Les 21 autres retraits de S4 sont 16 fenêtres d'historique remplacées par des indicateurs de synthèse, 3 variables d'âge ou de catégorie socioprofessionnelle et 2 durées dans le sain.}
+\end{table}
+
+Une anomalie de la base est relevée : \varname{CRTAT_IND_0205}, décrit comme un encours d'assurance, est identique à l'encours de titres \varname{CRTAD_IND_0205}.
+
+%------------------------------------------------------------------------------
+\section{Valeurs manquantes}
+
+\paragraph{Faux manquants.} Un zéro peut cacher une information absente.
+\begin{itemize}
+  \item \textbf{S1 et S2 : aucun recodage.} D'après les experts métier, ces segments n'ont pas de manquant caché, et un chiffre d'affaires \varname{MNT_HA102} nul est une vraie valeur.
+  \item \textbf{S3 et S4 : âge et ancienneté.} Ils valent 0 pour un bloc de clients sans données personnelles (3\,268 clients en S3, 2\,025 observations en S4) : laissés tels quels, ils seraient confondus avec les plus jeunes clients. L'ancienneté devient donc manquante, ainsi que l'âge en S3.
+\end{itemize}
+
+\paragraph{Manquants informatifs.} Les manquants sont structurels : ils apparaissent par blocs, et le taux de défaut diffère fortement selon que la variable est renseignée ou non (tableau~\ref{tab:manquants}). Trois raisons les expliquent. L'événement n'a jamais eu lieu, comme un premier défaut. La relation est trop récente pour remplir les fenêtres d'historique les plus anciennes. Le client n'a pas l'usage mesuré, par exemple une épargne ou des mouvements récents.
+
+\begin{table}[htbp]
+\centering\footnotesize
+\caption{Part de manquants et taux de défaut (\%) si manquant / si renseigné}
+\label{tab:manquants}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Variable & S1 & S2 & S3 & S4 \\
+\midrule
+Défauts passés (\varname{Dfo_max_*}) & 3,6 : 2,65 / 1,11 & 0,5 : 7,25 / 4,09 & 2,3 : 4,19 / 0,88 & 0,8 : 5,67 / 3,51 \\
+Retards de M-37 à M-48 & 30,3 : 2,06 / 0,78 & 32,3 : 6,40 / 3,01 & -- & 21,9 : 6,60 / 2,67 \\
+Stabilité des mouvements & 19,5 : 1,36 / 1,12 & 3,7 : 15,38 / 3,67 & -- & 2,6 : 9,87 / 3,36 \\
+Litiges / chiffre d'affaires & 74,6 : 1,33 / 0,67 & 70,2 : 4,80 / 2,47 & -- & -- \\
+Données personnelles & -- & -- & 14,0 : 1,74 / 0,82 & 11,7 : 7,31 / 3,03 \\
+Épargne & -- & -- & 33,2 : 1,66 / 0,60 & 32,5 : 6,45 / 2,13 \\
+\bottomrule
+\end{tabular}
+\source
+\notetab{chaque cellule indique la part de manquants, puis le taux de défaut si la variable est manquante et si elle est renseignée ; « -- » : sans objet ou non calculé. Calculs sur l'apprentissage. Le ratio de litiges manque quand le chiffre d'affaires est nul.}
+\end{table}
+
+\paragraph{Décision.} Nous n'imputons aucune valeur, car cela effacerait ce signal. Nous ne supprimons aucune ligne, car cela écarterait surtout les clients récents. Les manquants sont traités lors de la discrétisation (chapitre~\ref{chap:selection}).
+
+%------------------------------------------------------------------------------
+\section{Zéros, valeurs extrêmes et cohérence}
+
+\paragraph{Zéros.} Pour les variables de crédit, d'arriéré, d'incident ou de placement, un zéro traduit une vraie absence du phénomène (par exemple 97\,\% de clients sans défaut passé et 92\,\% sans solde débiteur en S3). Ces zéros sont conservés.
+
+\paragraph{Valeurs extrêmes.} Aucune des deux mesures usuelles ne convient. L'écart interquartile signale trop de valeurs extrêmes (au moins une sur 73,0\,\% des lignes en S1), car les distributions sont concentrées en zéro avec une longue queue. Le $z$-score en signale trop peu (7,1\,\% des lignes en S1), car quelques très grandes valeurs gonflent l'écart-type. Or ces valeurs reflètent la taille de l'entreprise, le cumul de plusieurs comptes ou des débits stockés en négatif. Elles ne sont donc ni supprimées, ni écrêtées, ni transformées : la discrétisation les regroupera dans les classes de bord, où elles perdent tout effet de levier.
+
+\paragraph{Cohérence.} Seules les incohérences avérées sont corrigées. L'ancienneté dans le sain \varname{anciennete_jour_sain_M0} est négative pour 807 clients en S3 et 325 observations en S4 : la durée recalculée à partir de \varname{DATE_SAIN} lui est préférée. Le nombre d'écritures \varname{NBECR_PAR}, négatif pour 8\,090 clients en S3, n'est pas corrigé.
+
+%------------------------------------------------------------------------------
+\section{Limites}
+
+\begin{itemize}
+  \item \textbf{Durées censurées.} Pour les clients jamais en défaut, les durées dans le sain, dont \varname{anciennete_jour_sain_M0}, mesurent l'historique disponible, qui dépend de la date d'observation.
+  \item \textbf{Points à confirmer.} L'origine des encours de crédit immobilier non nuls en S3 (27\,\% des clients), l'hypothèse d'une observation en fin de mois et les unités des montants doivent être vérifiées dans le dictionnaire de données. En S4, une même \varname{DATE_SAIN}, le 31 mai 2010, concerne 32 à 36\,\% des clients selon le mois : il s'agit sans doute d'une initialisation du système.
+  \item \textbf{Crédit court terme en S3.} 12\,\% des clients en détiennent un (\varname{NB_CCT_PRO} non nul), alors que le segment est défini comme sans engagement : l'origine de ces crédits reste à confirmer.
+\end{itemize}
