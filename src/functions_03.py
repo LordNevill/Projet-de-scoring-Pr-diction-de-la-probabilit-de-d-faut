@@ -1159,6 +1159,13 @@ def chr_par_mois(chr_, y, mois):
     return taux, parts, pd.Series(croisements, name="croisements")
 
 
+def psi(reference, nouveau):
+    """Indice de stabilité de population entre deux répartitions en classes (0 = identiques)."""
+    p = reference.value_counts(normalize=True)
+    q = nouveau.value_counts(normalize=True).reindex(p.index).fillna(0).clip(lower=1e-6)
+    return float(((q - p) * np.log(q / p)).sum())
+
+
 def gini_chr(chr_, y):
     """Gini des CHR (numéro de classe comme score de risque)."""
     return 2 * roc_auc_score(y, chr_) - 1
