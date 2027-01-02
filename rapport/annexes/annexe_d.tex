@@ -1,0 +1,54 @@
+\sansminitoc
+\chapter{Stabilité des variables}
+\label{chap:annexe-csi}
+
+Cette annexe complète le chapitre~\ref{chap:validation} en donnant l'indice de stabilité des caractéristiques (CSI) des 27 variables retenues (tableau~\ref{tab:csi-complet}). Pour une variable $j$, il vaut
+\[
+  \mathrm{CSI}_j = \sum_{k} (q_{jk} - p_{jk}) \ln\frac{q_{jk}}{p_{jk}},
+\]
+où $p_{jk}$ et $q_{jk}$ sont les parts de clients de la classe $k$ dans le développement et dans l'échantillon étudié. L'effet sur le score moyen s'obtient en multipliant chaque écart $q_{jk} - p_{jk}$ par les points de la classe, puis en faisant la somme. Les CSI en gras dépassent le seuil de vigilance de 0,10.
+
+\begin{table}[!htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\footnotesize\renewcommand{\arraystretch}{0.85}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{CSI} & \multicolumn{2}{c}{Effet sur le score moyen} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Segment & Variable & Test & OOT & Test & OOT \\
+\midrule
+S1 & \varname{anciennete_jour_sain_M0} & 0,009 & 0,060 & $+$2 & $+$4 \\
+   & \varname{CODETAJUR} & 0,002 & 0,018 & $+$2 & $-$6 \\
+   & \varname{naf_division} & 0,001 & 0,008 & $+$1 & $-$2 \\
+   & \varname{retard_max_48m} & 0,010 & 0,008 & $+$2 & $+$2 \\
+   & \varname{solde_DAV_moyen} & 0,002 & 0,006 & $+$3 & $+$4 \\
+   & \varname{poids_debits} & 0,003 & 0,006 & $+$2 & $-$2 \\
+   & \varname{mois_depuis_DATE_DERNIER_DFO} & 0,000 & 0,002 & 0 & $-$1 \\
+   & \varname{tresorerie_en_mois_ca} & 0,001 & 0,000 & $+$1 & 0 \\
+\midrule
+S2 & \varname{retard_max_12m} & 0,001 & \textbf{0,217} & $+$1 & $-$5 \\
+   & \varname{part_court_terme} & 0,011 & \textbf{0,165} & $+$6 & $+$26 \\
+   & \varname{solde_DAV_moyen} & 0,006 & 0,044 & $+$6 & $-$22 \\
+   & \varname{CRTOC_AG_NBJDEB_IND_0015} & 0,001 & 0,020 & 0 & $-$4 \\
+   & \varname{CODETAJUR} & 0,001 & 0,016 & $+$1 & $+$2 \\
+   & \varname{mois_depuis_DATE_DERNIER_DFO} & 0,000 & 0,001 & 0 & 0 \\
+   & \varname{decouvert_en_mois_ca} & 0,004 & 0,000 & $+$2 & $+$1 \\
+\midrule
+S3 & \varname{retard_max_48m} & 0,022 & \textbf{0,167} & $+$3 & 0 \\
+   & \varname{solde_DAV_moyen} & 0,007 & 0,017 & $+$6 & $-$8 \\
+   & \varname{NB_CCT_PRO} & 0,000 & 0,004 & 0 & $-$6 \\
+   & \varname{MINSOLDE_PAR} & 0,002 & 0,003 & $+$2 & $+$2 \\
+   & \varname{CRTAE_AG_SLDEPA} & 0,001 & 0,001 & $+$1 & $+$2 \\
+   & \varname{naf_section} & 0,001 & 0,001 & $+$1 & $+$1 \\
+\midrule
+S4 & \varname{part_court_terme} & 0,005 & 0,086 & $+$5 & $+$19 \\
+   & \varname{solde_crediteur} & 0,004 & 0,058 & $+$7 & $-$30 \\
+   & \varname{ANCIENNETE_modif} & 0,001 & 0,051 & $+$1 & $+$6 \\
+   & \varname{CODETAJUR} & 0,001 & 0,003 & $+$1 & $-$2 \\
+   & \varname{defaut_48m} & 0,001 & 0,003 & 0 & $-$1 \\
+   & \varname{ARR_GDT} & 0,004 & 0,001 & $+$4 & $+$2 \\
+\bottomrule
+\end{tabular}
+\caption{CSI et effet sur le score, en points, de toutes les variables}
+\label{tab:csi-complet}
+\end{table}

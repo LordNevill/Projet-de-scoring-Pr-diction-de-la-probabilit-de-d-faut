@@ -1,0 +1,226 @@
+%==============================================================================
+% CHAPITRE 6 — GRILLE DE SCORE ET ÉCHELLE MAÎTRE (quatre segments à la fois)
+%==============================================================================
+\chapter{Grille de score et échelle maître}
+\label{chap:echelle}
+
+% Couleurs de l'échelle maître
+\definecolor{emvert}{HTML}{CFE8CF}
+\definecolor{emjaune}{HTML}{FBF0B5}
+\definecolor{emorange}{HTML}{F9D3A6}
+\definecolor{emrouge}{HTML}{F0B4AB}
+
+Un modèle ne devient utilisable qu'une fois traduit en règles simples. Ce chapitre suit cette traduction en quatre étapes : les coefficients deviennent des points, les points des classes de risque, les classes des probabilités de défaut (PD), et ces PD sont enfin placées sur une échelle commune aux quatre segments.
+
+%------------------------------------------------------------------------------
+\section{Grille de score}
+
+\paragraph{Méthode.} Les coefficients sont convertis en points sur une échelle de 0 à 1000, où un score élevé correspond à un risque faible. Pour la classe $k$ de la variable $j$, le nombre de points vaut
+\[
+  \mathrm{points}_{jk} = 1000 \times \frac{\beta_j^{\max} - \beta_{jk}}{\sum_{v} \beta_v^{\max}},
+\]
+où $\beta_j^{\max}$ est le plus grand coefficient de la variable $j$. La classe la plus risquée reçoit 0 point, et le score d'un client est la somme de ses points. Cette conversion ne modifie pas le classement des clients. Elle donne aussi une lecture directe du poids de chaque variable, égal aux points de sa première classe. Les quatre grilles complètes figurent en annexe~\ref{chap:annexe-grilles}.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\footnotesize
+\begin{tabular}{@{}lrlrlrlr@{}}
+\toprule
+Segment & Variables & \multicolumn{2}{l}{Première} & \multicolumn{2}{l}{Deuxième} & \multicolumn{2}{l@{}}{Troisième} \\
+\midrule
+S1 & 8 & \varname{solde_DAV_moyen} & 279 & \varname{CODETAJUR} & 218 & \varname{naf_division} & 117 \\
+S2 & 7 & \varname{solde_DAV_moyen} & 355 & \varname{part_court_terme} & 152 & \varname{CODETAJUR} & 129 \\
+S3 & 6 & \varname{NB_CCT_PRO} & 292 & \varname{solde_DAV_moyen} & 227 & \varname{MINSOLDE_PAR} & 143 \\
+S4 & 6 & \varname{solde_crediteur} & 385 & \varname{ARR_GDT} & 191 & \varname{ANCIENNETE_modif} & 133 \\
+\bottomrule
+\end{tabular}
+\caption{Variables les plus lourdes de chaque grille, en points sur 1000}
+\label{tab:grilles}
+\end{table}
+
+\paragraph{Lecture.} Le solde du compte est la première variable dans trois segments, avec 279 à 385 points sur 1000 (tableau~\ref{tab:grilles}). Viennent ensuite la forme juridique en S1, puis le crédit court terme et les arriérés chez les clients engagés. S3 fait exception : le crédit court terme y pèse 292 points, un poids à lire avec prudence puisqu'il repose sur un seul défaut dans la classe de référence (chapitre~\ref{chap:validation}).
+
+%------------------------------------------------------------------------------
+\section{Classes de risque}
+
+\paragraph{Méthode.} Le score est découpé finement, en 20 ou 30 tranches, puis les tranches voisines sont fusionnées. Deux règles guident ces fusions : une classe doit réunir assez de clients (au moins 3\,\%, ou 2\,\% et 10 défauts en S3), et son taux de défaut doit dépasser celui de la classe précédente d'au moins 30\,\%, même en retenant la borne basse de l'intervalle de confiance. Les bornes sont fixées sur l'apprentissage et la validation, puis appliquées sans modification.
+
+Une correction a été nécessaire en S3. Le test avait montré que deux des cinq classes initiales étaient mal séparées, et nous sommes passés à quatre classes avec une règle plus stricte. Pour ce segment, seul l'OOT constitue donc une vérification indépendante.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\footnotesize
+\begin{tabular}{@{}lclrrrrrc@{}}
+\toprule
+ & & & \multicolumn{2}{c}{Clients (\%)} & & \multicolumn{2}{c}{Défaut observé (\%)} & \\
+\cmidrule(lr){4-5}\cmidrule(lr){7-8}
+Segment & Classe & Score & Dév. & OOT & PD (\%) & Test & OOT & Note \\
+\midrule
+S1 & 1 & plus de 661 & 33,4 & 33,5 & 0,10 & 0,09 & 0,15 & \cellcolor{emvert}1 \\
+   & 2 & de 558 à 661 & 23,4 & 23,6 & 0,25 & 0,24 & 0,37 & \cellcolor{emvert}3 \\
+   & 3 & de 491 à 558 & 13,2 & 13,2 & 0,78 & 0,76 & 0,95 & \cellcolor{emjaune}4 \\
+   & 4 & de 408 à 491 & 13,5 & 13,3 & 1,44 & 1,42 & 1,83 & \cellcolor{emjaune}5 \\
+   & 5 & de 315 à 408 & 9,9 & 9,8 & 2,84 & 2,88 & 3,79 & \cellcolor{emorange}6 \\
+   & 6 & de 264 à 315 & 3,2 & 3,2 & 5,47 & 5,71 & 6,38 & \cellcolor{emorange}7 \\
+   & 7 & 264 ou moins & 3,3 & 3,4 & 10,05 & 10,42 & 11,84 & \cellcolor{emrouge}8 \\
+\midrule
+S2 & 1 & plus de 741 & 36,5 & 37,7 & 0,09 & 0,05 & 0,18 & \cellcolor{emvert}1 \\
+   & 2 & de 638 à 741 & 23,5 & 25,0 & 0,40 & 0,62 & 0,86 & \cellcolor{emvert}3 \\
+   & 3 & de 529 à 638 & 13,3 & 11,3 & 1,21 & 1,56 & 3,54 & \cellcolor{emjaune}5 \\
+   & 4 & de 461 à 529 & 6,7 & 4,6 & 3,45 & 3,45 & 5,20 & \cellcolor{emorange}6 \\
+   & 5 & de 419 à 461 & 3,3 & 2,3 & 5,74 & 4,55 & 8,81 & \cellcolor{emorange}7 \\
+   & 6 & de 338 à 419 & 6,7 & 6,3 & 9,81 & 9,49 & 10,46 & \cellcolor{emrouge}8 \\
+   & 7 & de 228 à 338 & 6,6 & 7,4 & 20,49 & 19,10 & 18,01 & \cellcolor{emrouge}9 \\
+   & 8 & 228 ou moins & 3,3 & 5,4 & 42,39 & 44,63 & 41,68 & \cellcolor{emrouge}10 \\
+\midrule
+S3 & 1 & plus de 447 & 69,8 & 69,6 & 0,16 & 0,24 & 0,28 & \cellcolor{emvert}2 \\
+   & 2 & de 297 à 447 & 20,1 & 20,5 & 1,25 & 1,38 & 1,84 & \cellcolor{emjaune}5 \\
+   & 3 & de 232 à 297 & 4,8 & 4,8 & 3,76 & 4,03 & 4,03 & \cellcolor{emorange}6 \\
+   & 4 & 232 ou moins & 5,2 & 5,1 & 7,77 & 5,77 & 7,65 & \cellcolor{emorange}7 \\
+\midrule
+S4 & 1 & plus de 717 & 46,5 & 42,4 & 0,30 & 0,30 & 0,52 & \cellcolor{emvert}3 \\
+   & 2 & de 577 à 717 & 16,8 & 17,0 & 1,20 & 0,98 & 1,65 & \cellcolor{emjaune}5 \\
+   & 3 & de 485 à 577 & 13,3 & 13,5 & 2,32 & 2,86 & 3,35 & \cellcolor{emorange}6 \\
+   & 4 & de 413 à 485 & 8,1 & 10,2 & 4,77 & 4,75 & 5,69 & \cellcolor{emorange}7 \\
+   & 5 & de 162 à 413 & 12,1 & 13,8 & 12,68 & 12,20 & 13,19 & \cellcolor{emrouge}8 \\
+   & 6 & 162 ou moins & 3,2 & 3,1 & 33,15 & 30,00 & 44,51 & \cellcolor{emrouge}10 \\
+\bottomrule
+\end{tabular}
+\caption{Classes de risque, probabilités de défaut et notes de l'échelle maître}
+\label{tab:classes-risque}
+\end{table}
+
+\paragraph{Résultats.} Nous obtenons 25 classes : 7 en S1, 8 en S2, 4 en S3 et 6 en S4 (tableau~\ref{tab:classes-risque}). Leur nombre dépend des défauts disponibles, ce qui explique que S2 en compte deux fois plus que S3. Le taux de défaut croît d'une classe à la suivante dans tous les segments, sur le test comme sur l'OOT, et le poids des classes change peu entre 2021 et 2024.
+
+Le passage du score aux classes fait perdre 1 à 2 points de Gini sur l'OOT en S1, S2 et S4. La perte atteint 5 points en S3, dont la première classe regroupe 70\,\% des clients. C'est le prix de classes réellement distinctes avec peu de défauts.
+
+\paragraph{Homogénéité.} Deux clients d'une même classe doivent avoir un risque comparable. Nous l'avons vérifié avec une information absente des modèles : l'âge pour les personnes physiques, la longueur de l'historique pour les personnes morales. Le contrôle porte sur le développement, et aussi sur l'OOT pour S1, S2 et S3. Quelques écarts sont significatifs, surtout en S2, mais leur taille reste négligeable : le $h$ de Cohen ne dépasse pas 0,12, pour un seuil usuel de 0,2. L'exclusion de l'âge ne laisse donc pas d'écart notable à l'intérieur des classes.
+
+%------------------------------------------------------------------------------
+\section{Calibration}
+
+\paragraph{Méthode.} La PD d'une classe est la moyenne de ses taux de défaut mensuels de janvier à avril 2021, chaque mois ayant le même poids. Cette moyenne de long terme (LRA, \textit{Long Run Average}) évite qu'un mois plus peuplé impose son niveau. Un calibrage logistique du score, testé en S1, S2 et S4, donne des résultats voisins ; la LRA est préférée car elle se lit directement classe par classe. Aucune marge de prudence n'est ajoutée.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Test (2021)} & \multicolumn{3}{c}{OOT (2024)} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Segment & Attendus & Observés & Écart & Attendus & Observés & Écart \\
+\midrule
+S1 & 881 & 887 & $+$1\,\% & 2\,018 & 2\,536 & $+$26\,\% \\
+S2 & 2\,247 & 2\,265 & $+$1\,\% & 6\,224 & 6\,702 & $+$8\,\% \\
+S3 & 231 & 235 & $+$2\,\% & 545 & 667 & $+$22\,\% \\
+S4 & 654 & 634 & $-$3\,\% & 1\,237 & 1\,499 & $+$21\,\% \\
+\midrule
+Total & 4\,012 & 4\,021 & 0\,\% & 10\,024 & 11\,404 & $+$14\,\% \\
+\bottomrule
+\end{tabular}
+\caption{Nombre de défauts attendus et observés}
+\label{tab:calibration}
+\end{table}
+
+\paragraph{Niveau global.} Des PD justes doivent annoncer le bon nombre de défauts. C'est le cas sur le test, où l'écart est d'environ 3\,\% au plus (tableau~\ref{tab:calibration}). Sur l'OOT, les défauts dépassent partout les prévisions, de 14\,\% au total. L'écart de S2 paraît faible, mais il masque une compensation : la classe 3 est très sous-estimée (3,54\,\% observés pour une PD de 1,21\,\%) et la classe 7 surestimée.
+
+\paragraph{Niveau par classe.} Trois mesures précisent ce constat (tableau~\ref{tab:tests-calibration}). Le test de Hosmer--Lemeshow juge toutes les classes à la fois. Le test binomial les examine une par une : une classe est en alerte lorsque, si sa PD était exacte, un nombre de défauts aussi élevé aurait moins de 1\,\% de chances de se produire. Le score de Brier, enfin, est l'écart quadratique moyen entre la PD et le défaut observé.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Test (2021)} & \multicolumn{3}{c}{OOT (2024)} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Segment & $p$ (H.-L.) & Brier & En alerte & $p$ (H.-L.) & Brier & En alerte \\
+\midrule
+S1 & 0,99 & 0,010 & 0 sur 7 & $<0{,}001$ & 0,014 & 7 sur 7 \\
+S2 & $<0{,}001$ & 0,028 & 2 sur 8 & $<0{,}001$ & 0,041 & 5 sur 8 \\
+S3 & 0,005 & 0,008 & 1 sur 4 & $<0{,}001$ & 0,011 & 2 sur 4 \\
+S4 & 0,25 & 0,026 & 0 sur 6 & $<0{,}001$ & 0,039 & 5 sur 6 \\
+\bottomrule
+\end{tabular}
+\caption{Tests de calibration et nombre de classes en alerte}
+\label{tab:tests-calibration}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{En 2021, la calibration est correcte.} S1 et S4 passent les deux tests. En S2, les classes 2 et 3 sont sous-estimées. En S3, la classe 1 l'est aussi, tandis que la classe 4 est surestimée.
+  \item \textbf{En 2024, les PD sont trop basses.} Le test de Hosmer--Lemeshow rejette les quatre segments et 19 classes sur 25 sont en alerte. En S2 et en S3, il s'agit uniquement des classes les moins risquées, comme le montre la figure~\ref{fig:echelle-maitre}.
+  \item \textbf{Le score de Brier augmente surtout avec le nombre de défauts.} Sa décomposition de Murphy le confirme : les écarts entre PD et taux observés représentent moins de 1\,\% de l'incertitude initiale, c'est-à-dire de l'erreur commise en attribuant à tous les clients le taux moyen.
+\end{itemize}
+
+\paragraph{Conjoncture ou défaut du modèle ?} Les deux tests supposent que les défauts sont indépendants. Or une mauvaise année touche tous les clients en même temps, et sur des effectifs aussi grands un décalage modéré suffit souvent à déclencher une alerte. Le modèle à un facteur (ASRF) tient compte de cette dépendance. Avec une corrélation de 0,15, usuelle pour la clientèle de détail, les taux de 2024 restent, pour les 25 classes, dans l'intervalle à 90\,\% attendu des seules variations de la conjoncture.
+
+\paragraph{Limite.} Cet intervalle est large : il rend l'explication par la conjoncture plausible, sans la prouver. De plus, quatre mois ne couvrent pas un cycle économique, et les aides liées à la crise sanitaire ont probablement contenu les défauts en 2021. Les PD décrivent donc bien cette période, mais elles devront être réestimées sur un historique plus long avant tout usage.
+
+%------------------------------------------------------------------------------
+\section{Échelle maître}
+
+\paragraph{Pourquoi une échelle commune.} Un numéro de classe n'a de sens que dans son segment. La classe 4 correspond à une PD de 1,4\,\% en S1, mais de 7,8\,\% en S3. L'échelle maître traduit les 25 classes en un langage unique, où une même note désigne partout le même niveau de risque. Chaque segment garde sa grille, ses classes et ses PD : l'échelle s'ajoute par-dessus, sans modifier les modèles.
+
+\paragraph{Construction.} L'échelle compte dix notes, regroupées en quatre couleurs selon un usage bancaire courant : vert, jaune, orange et rouge. Ses bornes suivent une règle simple : partir d'une PD de 1\,\% et la doubler, ou la diviser par deux, à chaque note. Trois raisons motivent ce choix.
+\begin{itemize}
+  \item \textbf{Un sens constant.} Passer à la note suivante signifie toujours que le risque double environ, que le client soit très sûr ou très fragile. Des bornes régulièrement espacées écraseraient au contraire tous les bons clients dans une seule note.
+  \item \textbf{Une finesse adaptée.} Avec un facteur de 1,5, l'échelle aurait 12 notes, dont certaines ne diffèrent que de 6\,\% sur le test. Avec un facteur de 3, il n'en resterait que 7.
+  \item \textbf{Une règle indépendante de l'OOT.} Les bornes sont des nombres ronds et chaque classe est placée d'après sa seule PD de 2021.
+\end{itemize}
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\footnotesize
+\begin{tabular}{@{}cllp{3.6cm}rrrr@{}}
+\toprule
+ & & & & \multicolumn{2}{c}{Part sur l'OOT (\%)} & \multicolumn{2}{c}{Défaut observé (\%)} \\
+\cmidrule(lr){5-6}\cmidrule(l){7-8}
+Note & Couleur & PD (\%) & Classes rattachées & Clients & Défauts & Test & OOT \\
+\midrule
+\cellcolor{emvert}1 & Vert & moins de 0,125 & S1-1, S2-1 & 27,1 & 1,5 & 0,07 & 0,17 \\
+\cellcolor{emvert}2 &  & de 0,125 à 0,25 & S3-1 & 10,4 & 1,0 & 0,24 & 0,28 \\
+\cellcolor{emvert}3 &  & de 0,25 à 0,5 & S1-2, S2-2, S4-1 & 22,1 & 4,3 & 0,37 & 0,57 \\
+\midrule
+\cellcolor{emjaune}4 & Jaune & de 0,5 à 1 & S1-3 & 5,9 & 1,9 & 0,76 & 0,95 \\
+\cellcolor{emjaune}5 &  & de 1 à 2 & S1-4, S2-3, S3-2, S4-2 & 14,0 & 10,7 & 1,40 & 2,26 \\
+\midrule
+\cellcolor{emorange}6 & Orange & de 2 à 4 & S1-5, S2-4, S3-3, S4-3 & 7,7 & 10,4 & 3,11 & 4,02 \\
+\cellcolor{emorange}7 &  & de 4 à 8 & S1-6, S2-5, S3-4, S4-4 & 3,8 & 8,8 & 5,17 & 6,96 \\
+\midrule
+\cellcolor{emrouge}8 & Rouge & de 8 à 16 & S1-7, S2-6, S4-5 & 4,7 & 18,4 & 10,48 & 11,57 \\
+\cellcolor{emrouge}9 &  & de 16 à 32 & S2-7 & 2,4 & 14,6 & 19,10 & 18,01 \\
+\cellcolor{emrouge}10 &  & 32 ou plus & S2-8, S4-6 & 2,0 & 28,5 & 41,49 & 42,04 \\
+\bottomrule
+\end{tabular}
+\caption{Échelle maître commune aux quatre segments (S1-2 : classe 2 du segment 1)}
+\label{tab:echelle-maitre}
+\end{table}
+
+\paragraph{Lecture.} Les couleurs résument la situation d'un client en un coup d'œil (tableau~\ref{tab:echelle-maitre}).
+\begin{itemize}
+  \item \textbf{Vert} (notes 1 à 3) : risque faible. Cette zone réunit 60\,\% des clients, mais seulement 7\,\% des défauts.
+  \item \textbf{Jaune} (notes 4 et 5) : risque modéré, qui appelle un suivi courant.
+  \item \textbf{Orange} (notes 6 et 7) : risque sensible, à surveiller de près.
+  \item \textbf{Rouge} (notes 8 à 10) : risque élevé, qui justifie un examen individuel. Avec 9\,\% des clients, cette zone concentre 61\,\% des défauts.
+\end{itemize}
+La répartition reflète la nature des segments. S3 n'a aucun client en rouge, alors que cette zone représente 19\,\% de S2 et 17\,\% de S4, les deux segments avec engagement. 
+
+
+\begin{figure}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering
+\includegraphics[width=\textwidth]{figures/ch6_echelle_maitre.png}
+\caption{Les 25 classes de risque sur l'échelle maître, de la note 1 à la note 10}
+\label{fig:echelle-maitre}
+\end{figure}
+
+\paragraph{Validation.} Trois contrôles confirment que l'échelle est utilisable.
+\begin{itemize}
+  \item \textbf{Ordre.} Le taux de défaut augmente à chaque note, sur le test comme sur l'OOT, avec un écart d'au moins 50\,\% entre deux notes voisines.
+  \item \textbf{Perte d'information.} Sur l'ensemble des clients de l'OOT, le Gini passe de 0,774 avec les 25 classes à 0,772 avec les dix notes. Il tombe à 0,737 avec les quatre couleurs, qui servent donc à communiquer et non à mesurer. Comparer directement les numéros de classe des segments ne donnerait que 0,749.
+  \item \textbf{Tenue dans le temps.} Si l'on notait chaque classe d'après son taux de 2024, 16 classes sur 25 garderaient leur note et les 9 autres se décaleraient d'un seul cran, toujours vers plus de risque (figure~\ref{fig:echelle-maitre}). Cinq de ces neuf classes appartiennent à S2, à recalibrer en priorité.
+\end{itemize}
+
+%------------------------------------------------------------------------------
+\section{Bilan}
+
+Chaque client dispose désormais d'un score explicable, d'une classe, d'une PD et d'une note comparable d'un segment à l'autre. Le classement est solide, y compris près de quatre ans après la construction des modèles. Le niveau des PD l'est moins, car il dépend d'une période courte et particulière. L'échelle maître a ici un avantage pratique : lors d'un prochain calibrage, il suffira de réaffecter les classes aux notes, sans toucher ni aux grilles ni à l'échelle.

@@ -1,0 +1,13 @@
+Chapitres 5 et 6, annexe D
+
+Copier dans le projet LaTeX :
+- chapitres/05_performance_validation.tex et chapitres/06_echelle_maitre.tex
+- annexes/annexe_d.tex (CSI des 27 variables des quatre segments)
+- pages_liminaires/sigles.tex (ajout de ASRF, CSI, LRA et PSI)
+- figures/ch5_gini_segments.png et figures/ch6_echelle_maitre.png
+
+Dans main.tex, ajouter l'annexe D après les annexes A, B et C :
+\input{annexes/annexe_d.tex}
+
+L'annexe D était l'annexe C avant l'arrivée du nouveau chapitre 3, dont les annexes B et C sont conservées telles quelles.
+Les scripts (dossier scripts) refont les deux figures et les tests de calibration à partir de résultats agrégés.

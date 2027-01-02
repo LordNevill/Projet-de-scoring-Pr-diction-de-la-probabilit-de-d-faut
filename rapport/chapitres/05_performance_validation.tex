@@ -1,0 +1,199 @@
+%==============================================================================
+% CHAPITRE 5 — PERFORMANCE ET VALIDATION (quatre segments à la fois)
+%==============================================================================
+\chapter{Performance et validation}
+\label{chap:validation}
+
+Les modèles sont maintenant figés. Il reste à vérifier qu'ils séparent bien les bons et les mauvais clients, qu'ils restent stables dans le temps et que leur performance ne repose pas sur un point fragile.
+
+%------------------------------------------------------------------------------
+\section{Pouvoir discriminant}
+
+\paragraph{Mesures.} Le Gini est la mesure principale, complétée par l'AUC et la statistique de Kolmogorov--Smirnov (KS). Toutes trois jugent le classement des clients sans fixer de seuil d'acceptation, ce qui convient à un score destiné à former des classes de risque. Un taux de bonnes prédictions serait trompeur : avec 1 à 5\,\% de défauts, prédire que personne ne fait défaut suffirait à dépasser 94\,\%.
+
+\paragraph{Échantillon de référence.} L'apprentissage et la validation ont servi à construire les modèles, et le test contient surtout des clients déjà vus à un autre mois. Nous isolons donc les clients «~jamais vus~» du test. La référence reste l'échantillon hors temps (OOT), soit 384\,746 observations de décembre 2024 : il est postérieur de près de quatre ans, compte le plus de défauts et n'a servi à aucun choix.
+
+La régression finale est estimée sur l'apprentissage et la validation réunis, sauf en S3 où elle l'est sur l'apprentissage seul. Les résultats en validation viennent d'une régression estimée sur l'apprentissage seul, comme le modèle concurrent, un \textit{gradient boosting}. Les intervalles de confiance suivent la méthode de Hanley--McNeil.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\footnotesize
+\begin{tabular}{@{}llrcrrr@{}}
+\toprule
+ & & & \multicolumn{3}{c}{Régression logistique} & Concurrent \\
+\cmidrule(lr){4-6}\cmidrule(l){7-7}
+Segment & Échantillon & Défauts & Gini [IC à 95\,\%] & AUC & KS & Gini \\
+\midrule
+S1 & Développement & 1\,124 & 0,703 [0,675 ; 0,732] & 0,852 & 0,55 & 0,766 \\
+   & Validation & 283 & 0,701 [0,645 ; 0,758] & 0,851 & 0,53 & 0,686 \\
+   & Test & 887 & 0,704 [0,673 ; 0,736] & 0,852 & 0,55 & 0,724 \\
+   & \quad dont clients jamais vus & 400 & 0,689 [0,640 ; 0,737] & 0,844 & 0,54 & 0,691 \\
+   & \textbf{OOT} & 2\,536 & \textbf{0,684} [0,665 ; 0,703] & 0,842 & 0,54 & 0,699 \\
+\midrule
+S2 & Développement & 2\,768 & 0,841 [0,827 ; 0,855] & 0,921 & 0,71 & 0,906 \\
+   & Validation & 696 & 0,844 [0,816 ; 0,872] & 0,922 & 0,72 & 0,877 \\
+   & Test & 2\,265 & 0,847 [0,832 ; 0,862] & 0,924 & 0,70 & 0,884 \\
+   & \quad dont clients jamais vus & 1\,003 & 0,840 [0,816 ; 0,863] & 0,920 & 0,69 & 0,867 \\
+   & \textbf{OOT} & 6\,702 & \textbf{0,801} [0,791 ; 0,811] & 0,901 & 0,65 & 0,838 \\
+\midrule
+S3 & Développement & 222 & 0,735 [0,674 ; 0,796] & 0,867 & 0,59 & 0,956 \\
+   & Validation & 72 & 0,682 [0,567 ; 0,796] & 0,841 & 0,57 & 0,780 \\
+   & Test & 235 & 0,605 [0,537 ; 0,673] & 0,802 & 0,53 & 0,727 \\
+   & \quad dont clients jamais vus & 107 & 0,437 [0,327 ; 0,548] & 0,719 & 0,43 & 0,601 \\
+   & \textbf{OOT} & 667 & \textbf{0,665} [0,627 ; 0,704] & 0,833 & 0,54 & 0,703 \\
+\midrule
+S4 & Développement & 815 & 0,764 [0,734 ; 0,794] & 0,882 & 0,62 & 0,918 \\
+   & Validation & 203 & 0,770 [0,709 ; 0,830] & 0,885 & 0,64 & 0,826 \\
+   & Test & 634 & 0,747 [0,712 ; 0,783] & 0,874 & 0,59 & 0,851 \\
+   & \quad dont clients jamais vus & 279 & 0,718 [0,662 ; 0,774] & 0,859 & 0,57 & 0,817 \\
+   & \textbf{OOT} & 1\,499 & \textbf{0,718} [0,694 ; 0,742] & 0,859 & 0,56 & 0,777 \\
+\bottomrule
+\end{tabular}
+\caption{Pouvoir discriminant par segment et par échantillon}
+\label{tab:performance}
+\end{table}
+
+\paragraph{Résultats.} Le Gini dépasse 0,66 sur l'OOT dans les quatre segments (tableau~\ref{tab:performance}). S2 obtient le meilleur résultat (0,801), car les crédits, les découverts et les retards renseignent directement sur la situation financière. S1 et S3 sont plus difficiles à classer, puisque seul le fonctionnement des comptes y est observable. Entre le développement et l'OOT, S1 perd 2 points, S2 en perd 4 et S4 en perd 5. S3 se comporte autrement : son Gini chute sur le test, puis remonte sur l'OOT, un point examiné à la section~\ref{sec:robustesse}.
+
+Deux vérifications confirment ces résultats.
+\begin{itemize}
+  \item \textbf{Clients nouveaux.} Environ deux tiers des observations de l'OOT concernent des clients absents du développement. Sur eux seuls, le Gini vaut 0,665 en S1, 0,800 en S2, 0,666 en S3 et 0,708 en S4 : la performance ne vient donc pas de clients déjà connus.
+  \item \textbf{Rareté des défauts.} L'aire sous la courbe précision-rappel (AUC-PR), plus exigeante que le Gini quand les défauts sont rares, atteint sur l'OOT 5,5 à 7,2 fois le niveau d'un classement au hasard.
+\end{itemize}
+
+\begin{figure}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering
+\includegraphics[width=\textwidth]{figures/ch5_gini_segments.png}
+\caption{Gini de la régression et du modèle concurrent, avec intervalle de confiance à 95\,\%}
+\label{fig:gini-segments}
+\end{figure}
+
+\paragraph{Comparaison avec le modèle concurrent.} Le \textit{gradient boosting} devance partout la régression sur l'OOT (figure~\ref{fig:gini-segments}), et le test de DeLong juge ces écarts significatifs ($p < 0{,}001$). Leur ampleur varie toutefois : 1,5 point en S1, 3,7 en S2, 3,8 en S3 et 5,9 en S4. L'avance se réduit aussi avec le temps en S3 et en S4, où elle atteignait 12 et 10 points sur le test.
+
+Nous conservons la régression dans les quatre segments. Elle utilise 6 à 8 variables au lieu de 47 à 96, chaque note s'explique par une addition de points et une dérive se rattache à une variable précise. L'écart de S4 montre néanmoins qu'une marge de progrès existe dans ce segment.
+
+%------------------------------------------------------------------------------
+\section{Stabilité}
+
+Un modèle construit en 2021 a plus de chances de rester fiable si les clients de 2024 ressemblent à ceux de départ. Deux indices le vérifient, en comparant chaque échantillon au développement (apprentissage et validation réunis). L'indice de stabilité de population (PSI) porte sur les déciles du score : il dit si l'ensemble a changé. L'indice de stabilité des caractéristiques (CSI) applique la même formule aux classes de chaque variable : il montre d'où vient le changement. Dans les deux cas, l'usage retient 0,10 comme seuil de vigilance et 0,25 comme seuil d'alerte.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & S1 & S2 & S3 & S4 \\
+\midrule
+PSI du score, test & 0,009 & 0,008 & 0,008 & 0,008 \\
+PSI du score, OOT & 0,002 & 0,026 & 0,007 & 0,080 \\
+\midrule
+Taux de défaut, développement (\%) & 1,17 & 4,11 & 0,94 & 3,53 \\
+Taux de défaut, test (\%) & 1,01 & 3,68 & 0,83 & 3,06 \\
+Taux de défaut, OOT (\%) & 1,49 & 5,37 & 1,16 & 4,73 \\
+\midrule
+Mois du test avec inversion de classes (sur 4) & 0 & 2 & 1 & 1 \\
+\bottomrule
+\end{tabular}
+\caption{Stabilité du score et du taux de défaut}
+\label{tab:stabilite}
+\end{table}
+
+\paragraph{Score.} La répartition du score bouge peu (tableau~\ref{tab:stabilite}). Le PSI reste partout sous le seuil de vigilance, même si S4 s'en approche sur l'OOT (0,080).
+
+\paragraph{Variables.} Aucune variable n'atteint le seuil d'alerte, mais trois dépassent le seuil de vigilance, en gras dans le tableau~\ref{tab:csi}. Ces écarts viennent du passage à 2024 et non du tirage : sur le test, observé en 2021 comme le développement, le CSI ne dépasse pas 0,022, et 0,004 sur les clients jamais vus. La dernière colonne traduit le changement en points : un effet positif signifie que davantage de clients se trouvent dans des classes bien notées. Les 27 variables figurent en annexe~\ref{chap:annexe-csi}.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+ & & \multicolumn{2}{c}{CSI} & Effet sur le score \\
+\cmidrule(lr){3-4}
+Segment & Variable & Test & OOT & moyen, OOT (points) \\
+\midrule
+S1 & \varname{anciennete_jour_sain_M0} & 0,009 & 0,060 & $+$4 \\
+\midrule
+S2 & \varname{retard_max_12m} & 0,001 & \textbf{0,217} & $-$5 \\
+   & \varname{part_court_terme} & 0,011 & \textbf{0,165} & $+$26 \\
+   & \varname{solde_DAV_moyen} & 0,006 & 0,044 & $-$22 \\
+\midrule
+S3 & \varname{retard_max_48m} & 0,022 & \textbf{0,167} & 0 \\
+\midrule
+S4 & \varname{part_court_terme} & 0,005 & 0,086 & $+$19 \\
+   & \varname{solde_crediteur} & 0,004 & 0,058 & $-$30 \\
+   & \varname{ANCIENNETE_modif} & 0,001 & 0,051 & $+$6 \\
+\bottomrule
+\end{tabular}
+\caption{Variables dont la répartition change le plus}
+\label{tab:csi}
+\end{table}
+
+Deux changements ressortent.
+\begin{itemize}
+  \item \textbf{Retards de paiement.} Entre le développement et l'OOT, les retards de 5 à 24 jours sur 48 mois disparaissent presque (de 4,2 à 0,3\,\% des clients en S1, de 9,3 à 0,3\,\% en S2, de 4,6 à 0,3\,\% en S3), tandis que ceux de plus de 24 jours doublent à peu près. Un mouvement aussi semblable dans trois populations fait penser à une nouvelle mesure des arriérés plutôt qu'à un changement de comportement, ce qui reste à confirmer. Il explique le CSI élevé des variables de retard en S2 et en S3, mais pèse peu sur le score moyen. S1 y échappe, car sa grille distingue seulement les clients avec et sans retard.
+  \item \textbf{Crédit court terme et soldes.} En S2, la part des clients sans crédit court terme passe de 58 à 77\,\%, ce qui ajoute 26 points au score moyen. Dans le même temps, les soldes baissent et en retirent 22. S4 suit le même mouvement, avec 19 points gagnés et 30 perdus.
+\end{itemize}
+
+Le très faible PSI de S2 tient donc en partie à deux mouvements qui se compensent. Le CSI des soldes reste d'ailleurs sous le seuil de vigilance, car il mesure l'ampleur d'un changement et non son effet sur le score. Cette compensation est fragile : les points gagnés viennent d'une variable qui n'aide plus à classer les clients en 2024 (section~\ref{sec:robustesse}).
+
+\paragraph{Taux de défaut.} Le risque augmente dans les quatre segments, de 23\,\% en S3 à 34\,\% en S4 entre le développement et l'OOT. Le Gini n'en souffre pas directement, car il ne dépend que de l'ordre des clients. Les probabilités de défaut estimées sur 2021 deviennent en revanche trop basses, un point traité au chapitre~\ref{chap:echelle}.
+
+\paragraph{Ordre des classes.} Le taux de défaut doit croître d'une classe de risque à la suivante. Sur le test, S1 respecte cette règle chaque mois. Les autres segments présentent un ou deux mois d'inversion, toujours entre classes voisines, et l'ordre est rétabli lorsque les quatre mois sont réunis.
+
+%------------------------------------------------------------------------------
+\section{Robustesse}
+\label{sec:robustesse}
+
+\paragraph{Dépendance à une variable.} Chaque modèle est réestimé en retirant ses variables une à une. Ce n'est qu'un diagnostic : modifier les modèles après lecture de l'OOT lui ferait perdre son rôle de juge indépendant.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}lrlrlr@{}}
+\toprule
+ & Modèle & \multicolumn{2}{c}{Retrait le plus coûteux} & \multicolumn{2}{c}{Retrait le moins coûteux} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Segment & complet & Variable & Gini & Variable & Gini \\
+\midrule
+S1 & 0,684 & \varname{solde_DAV_moyen} & 0,664 & \varname{mois_depuis_DATE_DERNIER_DFO} & 0,684 \\
+S2 & 0,801 & \varname{CODETAJUR} & 0,764 & \varname{part_court_terme} & 0,807 \\
+S3 & 0,665 & \varname{solde_DAV_moyen} & 0,633 & \varname{NB_CCT_PRO} & 0,665 \\
+S4 & 0,718 & \varname{ARR_GDT} & 0,673 & \varname{part_court_terme} & 0,721 \\
+\bottomrule
+\end{tabular}
+\caption{Gini sur l'OOT après retrait d'une variable}
+\label{tab:dependance}
+\end{table}
+
+Aucun modèle ne repose sur une seule information, puisque le retrait le plus coûteux fait perdre 2,0 à 4,5 points (tableau~\ref{tab:dependance}). En S3, retirer \varname{MINSOLDE_PAR} coûte autant que retirer le solde moyen. Un constat se répète en revanche dans trois segments : les variables de crédit court terme n'apportent plus rien en 2024. Ce sont donc les premières à revoir dans une prochaine version.
+
+\paragraph{Chute de S3 sur le test.} Le Gini tombe à 0,437 sur les clients jamais vus, contre 0,666 sur les clients nouveaux de l'OOT. Les intervalles de confiance ne se recoupent pas : le hasard n'explique probablement pas tout. Une partie de l'écart vient de \varname{NB_CCT_PRO}, dont l'effet, estimé à partir d'un seul défaut dans la classe de référence, était surévalué. Sans cette variable, le Gini passe de 0,605 à 0,622 sur le test et de 0,437 à 0,484 sur les clients jamais vus. Le reste demeure inexpliqué et constitue notre principale réserve.
+
+\paragraph{Sous-populations.} Un bon résultat moyen peut masquer un groupe mal classé. Le Gini est donc recalculé dans chaque groupe d'au moins 30 défauts.
+
+\begin{table}[htbp]
+\captionsetup{position=bottom, justification=centering}
+\centering\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Découpage & S1 & S2 & S3 & S4 \\
+\midrule
+Secteur d'activité & 0,510 -- 0,663 & 0,692 -- 0,852 & 0,548 -- 0,616 & 0,637 -- 0,704 \\
+Forme juridique & 0,481 -- 0,659 & 0,696 -- 0,825 & -- & -- \\
+Âge (seuil de 50 ans) & -- & -- & 0,640 -- 0,680 & 0,682 -- 0,737 \\
+Historique (seuil de 4 ans) & 0,578 -- 0,707 & 0,792 -- 0,799 & 0,640 -- 0,659 & 0,657 -- 0,701 \\
+\bottomrule
+\end{tabular}
+\caption{Gini le plus faible et le plus élevé sur l'OOT, par type de sous-population}
+\label{tab:souspop}
+\end{table}
+
+Le score classe les clients dans tous les groupes testés (tableau~\ref{tab:souspop}), et aucun intervalle de confiance ne contient zéro. Les valeurs sont souvent inférieures au Gini du segment, ce qui est normal : l'écart de risque entre groupes, que le score exploite aussi, disparaît à l'intérieur d'un groupe. Les points faibles se trouvent en S1, avec un Gini proche de 0,50 pour les sociétés civiles et pour le transport, l'hébergement et la restauration, et de 0,578 pour les clients suivis depuis moins de quatre ans. Sans crédit et avec peu d'historique, il reste peu d'éléments pour distinguer deux clients.
+
+\paragraph{Durées censurées.} Le chapitre~\ref{chap:traitement} signalait que \varname{anciennete_jour_sain_M0} dépend en partie de la date d'observation. Seul le modèle de S1 l'utilise, et son retrait ne change presque rien sur l'OOT (0,682 contre 0,684). Le risque est donc limité.
+
+%------------------------------------------------------------------------------
+\section{Bilan}
+
+Les quatre modèles ordonnent bien les clients selon leur risque. S2 est le plus performant, S1 le plus stable, et S4 est solide malgré l'avance du modèle concurrent. S3 est retenu avec une réserve, car il repose sur peu de défauts et sa chute sur le test n'est qu'en partie expliquée. La mesure des retards et les variables de crédit court terme sont à surveiller en priorité. Le classement peut donc être conservé, mais le niveau des probabilités de défaut, étudié au chapitre suivant, demande plus de prudence.
